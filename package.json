@@ -1,0 +1,34 @@
+{
+  "name": "flowbench",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multi-node GenAI workflow model-mix optimizer, sensitivity-guided Pareto solver, and n8n/LangGraph config compiler",
+  "license": "MIT",
+  "author": "Alexandr Motologa",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alexandrmotologa/flowbench.git"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:packages": "npm run build --workspace=@flowbench/workflow && npm run build --workspace=@flowbench/metrics && npm run build --workspace=@flowbench/runner && npm run build --workspace=@flowbench/optimizer && npm run build --workspace=@flowbench/exporters",
+    "build:cli": "npm run build --workspace=@flowbench/cli",
+    "build:web": "npm run build --workspace=@flowbench/web",
+    "build": "npm run build:packages && npm run build:cli && npm run build:web",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

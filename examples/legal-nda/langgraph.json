@@ -1,0 +1,181 @@
+{
+  "name": "Legal NDA Redline & Escalation (LangGraph)",
+  "version": "1.0",
+  "framework": "langgraph",
+  "entryPoint": "clause_splitter",
+  "nodes": [
+    {
+      "id": "clause_splitter",
+      "label": "Clause Splitter",
+      "type": "llm",
+      "role": "extractor",
+      "model": "claude-3-5-sonnet",
+      "provider": "anthropic",
+      "systemPrompt": "Segment the NDA into structured clauses with governing law and term.",
+      "promptTemplate": "NDA Text:\n{{nda_text}}",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "clause_count",
+          "governing_law",
+          "indemnity_present"
+        ],
+        "properties": {
+          "clause_count": {
+            "type": "number",
+            "minimum": 1
+          },
+          "governing_law": {
+            "type": "string"
+          },
+          "indemnity_present": {
+            "type": "boolean"
+          }
+        }
+      },
+      "avgInputTokens": 920,
+      "avgOutputTokens": 160
+    },
+    {
+      "id": "risk_scorer",
+      "label": "Risk Scorer",
+      "type": "llm",
+      "role": "reasoner",
+      "model": "claude-3-5-sonnet",
+      "provider": "anthropic",
+      "systemPrompt": "Evaluate uncapped liability, residual IP contamination, and non-compete risk against corporate legal playbook.",
+      "promptTemplate": "Clauses: {{clause_count}} Law: {{governing_law}} Text: {{nda_text}}",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "risk_score",
+          "critical_flags",
+          "branch"
+        ],
+        "properties": {
+          "risk_score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "critical_flags": {
+            "type": "array"
+          },
+          "branch": {
+            "type": "string",
+            "enum": [
+              "standard_redline",
+              "general_counsel_escalation"
+            ]
+          }
+        }
+      },
+      "avgInputTokens": 1120,
+      "avgOutputTokens": 210
+    },
+    {
+      "id": "precedent_matcher",
+      "label": "Precedent Matcher",
+      "type": "llm",
+      "role": "reasoner",
+      "model": "claude-3-5-sonnet",
+      "provider": "anthropic",
+      "systemPrompt": "Match each flagged clause against approved corporate fallback precedent IDs.",
+      "promptTemplate": "Flags: {{critical_flags}} Law: {{governing_law}}",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "fallback_clause_id",
+          "precedent_verified"
+        ],
+        "properties": {
+          "fallback_clause_id": {
+            "type": "string"
+          },
+          "precedent_verified": {
+            "type": "boolean"
+          }
+        }
+      },
+      "avgInputTokens": 840,
+      "avgOutputTokens": 150
+    },
+    {
+      "id": "redline_drafter",
+      "label": "Redline Drafter",
+      "type": "llm",
+      "role": "synthesizer",
+      "model": "claude-3-5-sonnet",
+      "provider": "anthropic",
+      "systemPrompt": "Draft exact tracked-change redline replacement language preserving defined terms.",
+      "promptTemplate": "Fallback: {{fallback_clause_id}} Flags: {{critical_flags}}",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "redline_text",
+          "defined_terms_preserved"
+        ],
+        "properties": {
+          "redline_text": {
+            "type": "string"
+          },
+          "defined_terms_preserved": {
+            "type": "boolean"
+          }
+        }
+      },
+      "avgInputTokens": 780,
+      "avgOutputTokens": 240
+    },
+    {
+      "id": "json_verifier",
+      "label": "JSON Verifier",
+      "type": "llm",
+      "role": "verifier",
+      "model": "claude-3-5-sonnet",
+      "provider": "anthropic",
+      "systemPrompt": "Verify output schema, escalation tier consistency, and fallback citation integrity.",
+      "promptTemplate": "Branch: {{branch}} Fallback: {{fallback_clause_id}} Redline: {{redline_text}}",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "verified",
+          "escalation_tier"
+        ],
+        "properties": {
+          "verified": {
+            "type": "boolean"
+          },
+          "escalation_tier": {
+            "type": "string",
+            "enum": [
+              "tier_1_auto",
+              "tier_2_counsel"
+            ]
+          }
+        }
+      },
+      "avgInputTokens": 490,
+      "avgOutputTokens": 90
+    }
+  ],
+  "edges": [
+    {
+      "from": "clause_splitter",
+      "to": "risk_scorer"
+    },
+    {
+      "from": "risk_scorer",
+      "to": "precedent_matcher",
+      "condition": "branch"
+    },
+    {
+      "from": "precedent_matcher",
+      "to": "redline_drafter"
+    },
+    {
+      "from": "redline_drafter",
+      "to": "json_verifier"
+    }
+  ]
+}

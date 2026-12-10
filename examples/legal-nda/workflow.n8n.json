@@ -1,0 +1,524 @@
+{
+  "name": "Legal NDA Redline & Escalation",
+  "nodes": [
+    {
+      "id": "webhook_trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        120,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "legal-nda-redline"
+      }
+    },
+    {
+      "id": "clause_splitter_lm",
+      "name": "Clause Splitter Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        320,
+        480
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "cred_anthropic_prod",
+          "name": "Anthropic Production Key"
+        }
+      },
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet",
+          "mode": "list"
+        },
+        "options": {
+          "temperature": 0
+        }
+      }
+    },
+    {
+      "id": "clause_splitter",
+      "name": "Clause Splitter",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        320,
+        300
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "NDA Text:\n{{nda_text}}",
+        "options": {
+          "systemMessage": "Segment the NDA into structured clauses with governing law and term."
+        },
+        "flowbenchMeta": {
+          "avgInputTokens": 920,
+          "avgOutputTokens": 160,
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "clause_count",
+              "governing_law",
+              "indemnity_present"
+            ],
+            "properties": {
+              "clause_count": {
+                "type": "number",
+                "minimum": 1
+              },
+              "governing_law": {
+                "type": "string"
+              },
+              "indemnity_present": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "risk_scorer_lm",
+      "name": "Risk Scorer Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        580,
+        480
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "cred_anthropic_prod",
+          "name": "Anthropic Production Key"
+        }
+      },
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet",
+          "mode": "list"
+        },
+        "options": {
+          "temperature": 0
+        }
+      }
+    },
+    {
+      "id": "risk_scorer",
+      "name": "Risk Scorer",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        580,
+        300
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "Clauses: {{clause_count}} Law: {{governing_law}} Text: {{nda_text}}",
+        "options": {
+          "systemMessage": "Evaluate uncapped liability, residual IP contamination, and non-compete risk against corporate legal playbook."
+        },
+        "flowbenchMeta": {
+          "avgInputTokens": 1120,
+          "avgOutputTokens": 210,
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "risk_score",
+              "critical_flags",
+              "branch"
+            ],
+            "properties": {
+              "risk_score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "critical_flags": {
+                "type": "array"
+              },
+              "branch": {
+                "type": "string",
+                "enum": [
+                  "standard_redline",
+                  "general_counsel_escalation"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "precedent_matcher_lm",
+      "name": "Precedent Matcher Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        840,
+        480
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "cred_anthropic_prod",
+          "name": "Anthropic Production Key"
+        }
+      },
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet",
+          "mode": "list"
+        },
+        "options": {
+          "temperature": 0
+        }
+      }
+    },
+    {
+      "id": "precedent_matcher",
+      "name": "Precedent Matcher",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        840,
+        300
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "Flags: {{critical_flags}} Law: {{governing_law}}",
+        "options": {
+          "systemMessage": "Match each flagged clause against approved corporate fallback precedent IDs."
+        },
+        "flowbenchMeta": {
+          "avgInputTokens": 840,
+          "avgOutputTokens": 150,
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "fallback_clause_id",
+              "precedent_verified"
+            ],
+            "properties": {
+              "fallback_clause_id": {
+                "type": "string"
+              },
+              "precedent_verified": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "decision_router",
+      "name": "Decision Router",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        730,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          }
+        }
+      }
+    },
+    {
+      "id": "redline_drafter_lm",
+      "name": "Redline Drafter Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        480
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "cred_anthropic_prod",
+          "name": "Anthropic Production Key"
+        }
+      },
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet",
+          "mode": "list"
+        },
+        "options": {
+          "temperature": 0
+        }
+      }
+    },
+    {
+      "id": "redline_drafter",
+      "name": "Redline Drafter",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1100,
+        300
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "Fallback: {{fallback_clause_id}} Flags: {{critical_flags}}",
+        "options": {
+          "systemMessage": "Draft exact tracked-change redline replacement language preserving defined terms."
+        },
+        "flowbenchMeta": {
+          "avgInputTokens": 780,
+          "avgOutputTokens": 240,
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "redline_text",
+              "defined_terms_preserved"
+            ],
+            "properties": {
+              "redline_text": {
+                "type": "string"
+              },
+              "defined_terms_preserved": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "json_verifier_lm",
+      "name": "JSON Verifier Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        1360,
+        480
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "cred_anthropic_prod",
+          "name": "Anthropic Production Key"
+        }
+      },
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet",
+          "mode": "list"
+        },
+        "options": {
+          "temperature": 0
+        }
+      }
+    },
+    {
+      "id": "json_verifier",
+      "name": "JSON Verifier",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1360,
+        300
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "Branch: {{branch}} Fallback: {{fallback_clause_id}} Redline: {{redline_text}}",
+        "options": {
+          "systemMessage": "Verify output schema, escalation tier consistency, and fallback citation integrity."
+        },
+        "flowbenchMeta": {
+          "avgInputTokens": 490,
+          "avgOutputTokens": 90,
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "verified",
+              "escalation_tier"
+            ],
+            "properties": {
+              "verified": {
+                "type": "boolean"
+              },
+              "escalation_tier": {
+                "type": "string",
+                "enum": [
+                  "tier_1_auto",
+                  "tier_2_counsel"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "respond_webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1640,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json"
+      }
+    }
+  ],
+  "connections": {
+    "Clause Splitter Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Clause Splitter",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Clause Splitter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Risk Scorer Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Risk Scorer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clause Splitter": {
+      "main": [
+        [
+          {
+            "node": "Risk Scorer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Precedent Matcher Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Precedent Matcher",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Risk Scorer": {
+      "main": [
+        [
+          {
+            "node": "Decision Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision Router": {
+      "main": [
+        [
+          {
+            "node": "Precedent Matcher",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Precedent Matcher",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redline Drafter Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Redline Drafter",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Precedent Matcher": {
+      "main": [
+        [
+          {
+            "node": "Redline Drafter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Verifier Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "JSON Verifier",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redline Drafter": {
+      "main": [
+        [
+          {
+            "node": "JSON Verifier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Verifier": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "fb-v1"
+}

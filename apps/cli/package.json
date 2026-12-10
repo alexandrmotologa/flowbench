@@ -1,0 +1,21 @@
+{
+  "name": "@flowbench/cli",
+  "version": "1.0.0",
+  "type": "module",
+  "bin": {
+    "flowbench": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@flowbench/exporters": "*",
+    "@flowbench/metrics": "*",
+    "@flowbench/optimizer": "*",
+    "@flowbench/runner": "*",
+    "@flowbench/workflow": "*"
+  }
+}

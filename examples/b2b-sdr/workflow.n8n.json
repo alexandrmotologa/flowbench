@@ -1,0 +1,435 @@
+{
+  "name": "B2B Inbound SDR & CRM Enrichment",
+  "nodes": [
+    {
+      "id": "webhook_trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        120,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "b2b-sdr-enrichment"
+      }
+    },
+    {
+      "id": "company_parser_lm",
+      "name": "Company Parser Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        340,
+        480
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "cred_anthropic_prod",
+          "name": "Anthropic Production Key"
+        }
+      },
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet",
+          "mode": "list"
+        },
+        "options": {
+          "temperature": 0
+        }
+      }
+    },
+    {
+      "id": "company_parser",
+      "name": "Company Parser",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        340,
+        300
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "Lead: {{lead_email}} CompanyBio: {{company_bio}}",
+        "options": {
+          "systemMessage": "Extract firmographics, employee count band, cloud stack, and compliance signals."
+        },
+        "flowbenchMeta": {
+          "avgInputTokens": 430,
+          "avgOutputTokens": 110,
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "company_name",
+              "employee_band",
+              "compliance_needs"
+            ],
+            "properties": {
+              "company_name": {
+                "type": "string"
+              },
+              "employee_band": {
+                "type": "string"
+              },
+              "compliance_needs": {
+                "type": "array"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "icp_scorer_lm",
+      "name": "ICP Scorer Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        620,
+        480
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "cred_anthropic_prod",
+          "name": "Anthropic Production Key"
+        }
+      },
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet",
+          "mode": "list"
+        },
+        "options": {
+          "temperature": 0
+        }
+      }
+    },
+    {
+      "id": "icp_scorer",
+      "name": "ICP Scorer",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        620,
+        300
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "Company: {{company_name}} Band: {{employee_band}} Bio: {{company_bio}}",
+        "options": {
+          "systemMessage": "Score ICP fit (0-100) and assign ae_fast_track vs nurture_sequence excluding agencies and competitors."
+        },
+        "flowbenchMeta": {
+          "avgInputTokens": 610,
+          "avgOutputTokens": 145,
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "icp_score",
+              "segment",
+              "branch"
+            ],
+            "properties": {
+              "icp_score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "segment": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string",
+                "enum": [
+                  "ae_fast_track",
+                  "nurture_sequence"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "pain_point_hypothesis_lm",
+      "name": "Pain-Point Hypothesis Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        920,
+        480
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "cred_anthropic_prod",
+          "name": "Anthropic Production Key"
+        }
+      },
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet",
+          "mode": "list"
+        },
+        "options": {
+          "temperature": 0
+        }
+      }
+    },
+    {
+      "id": "pain_point_hypothesis",
+      "name": "Pain-Point Hypothesis",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        920,
+        300
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "Company: {{company_name}} Stack: {{tech_stack}} Compliance: {{compliance_needs}}",
+        "options": {
+          "systemMessage": "Formulate two grounded technical hypotheses referencing verified stack and compliance needs."
+        },
+        "flowbenchMeta": {
+          "avgInputTokens": 590,
+          "avgOutputTokens": 175,
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "primary_pain_point",
+              "grounded_in_stack"
+            ],
+            "properties": {
+              "primary_pain_point": {
+                "type": "string"
+              },
+              "grounded_in_stack": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "decision_router",
+      "name": "Decision Router",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        770,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true
+          }
+        }
+      }
+    },
+    {
+      "id": "personalized_outreach_lm",
+      "name": "Personalized Outreach Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        1220,
+        480
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "cred_anthropic_prod",
+          "name": "Anthropic Production Key"
+        }
+      },
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet",
+          "mode": "list"
+        },
+        "options": {
+          "temperature": 0
+        }
+      }
+    },
+    {
+      "id": "personalized_outreach",
+      "name": "Personalized Outreach",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1220,
+        300
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "Company: {{company_name}} Branch: {{branch}} Pain: {{primary_pain_point}}",
+        "options": {
+          "systemMessage": "Write a concise outreach email referencing the verified pain point without hype or fabricated metrics."
+        },
+        "flowbenchMeta": {
+          "avgInputTokens": 480,
+          "avgOutputTokens": 165,
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "email_body",
+              "no_hallucinated_claims"
+            ],
+            "properties": {
+              "email_body": {
+                "type": "string"
+              },
+              "no_hallucinated_claims": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "respond_webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1500,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json"
+      }
+    }
+  ],
+  "connections": {
+    "Company Parser Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Company Parser",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Company Parser",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ICP Scorer Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "ICP Scorer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Company Parser": {
+      "main": [
+        [
+          {
+            "node": "ICP Scorer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pain-Point Hypothesis Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Pain-Point Hypothesis",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ICP Scorer": {
+      "main": [
+        [
+          {
+            "node": "Decision Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision Router": {
+      "main": [
+        [
+          {
+            "node": "Pain-Point Hypothesis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pain-Point Hypothesis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Personalized Outreach Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Personalized Outreach",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pain-Point Hypothesis": {
+      "main": [
+        [
+          {
+            "node": "Personalized Outreach",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Personalized Outreach": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "fb-v1"
+}
