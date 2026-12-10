@@ -26,8 +26,9 @@ Production AI workflows in `n8n` and LangGraph typically chain 4 to 8 sequential
 - **Two-stage sensitivity-guided optimizer**: Stage 1 perturbs one node at a time from the all-frontier baseline to classify safe downgrade nodes, conditional nodes, and reasoning bottlenecks. Stage 2 evaluates the top $B$ joint combinations end to end to capture downstream cascade failures.
 - **Statistical SLA gating**: computes 95% Wilson score confidence intervals, paired McNemar p-values against the all-frontier baseline, p50/p95 end-to-end latency, prompt-caching savings, and monthly FinOps projections from 1k to 500k runs.
 - **Dual execution engine**: supports live API sweeps (OpenAI, Anthropic, Google Gemini, Groq/OpenAI-compatible, Ollama) with SHA-256 completion caching and deterministic topological replay over golden case suites.
-- **CI/CD exporters**: emits patched `workflow.optimized.n8n.json`, `langgraph.optimized.json`, `flowbench.report.json`, Markdown summaries, and JUnit XML SLA regression gates.
-- **Interactive Pareto Studio (`apps/web`)**: Next.js web workspace sharing the exact `@flowbench/*` core packages with the CLI. Mix models per node across three production workflows or upload custom `n8n`/LangGraph files, inspect exact failing cascade traces, and export patched configs in one click.
+- **CI/CD exporters and code generation**: emits patched `workflow.optimized.n8n.json`, `langgraph.optimized.json`, `flowbench.report.json`, Markdown summaries, JUnit XML SLA gates, TypeScript/Python LangGraph router code, and LiteLLM YAML configs.
+- **Fallback escalation and SLA analytics**: models per-node retry escalation (`fast primary -> frontier fallback` on schema or reasoning failure), computes the cost curve across 90% to 100% accuracy SLAs, and flags top token outlier cases.
+- **Interactive Pareto Studio (`apps/web`)**: Next.js web workspace sharing the exact `@flowbench/*` core packages with the CLI. Includes a clickable topological DAG minimap, node-level primary/fallback mixer, pinned reference A/B trace diffing with search, custom `n8n`/LangGraph + `dataset.json`/`JSONL` upload, single-node and end-to-end live BYOK probing, and shareable URL state.
 
 ## Architecture
 
@@ -96,9 +97,9 @@ Measured on the 3 included 50-case datasets at a 98.0% end-to-end accuracy SLA a
 
 | Workflow | Sweeps vs. Exhaustive | Baseline (All Sonnet) | Pareto Optimal Mix | Monthly Savings |
 | :--- | :--- | :--- | :--- | :--- |
-| E-Commerce Refund & Fraud Triage (4 nodes) | 53 vs. 4,096 (77.3x) | 98.0% pass, $16.04/1k | 98.0% pass, $4.28/1k | 73.3% ($1,175.46/mo) |
-| Legal NDA Redline & Escalation (5 nodes) | 60 vs. 32,768 (546.1x) | 100.0% pass, $25.81/1k | 98.0% pass, $5.77/1k | 77.7% ($2,004.11/mo) |
-| B2B Inbound SDR & CRM Enrichment (4 nodes) | 53 vs. 4,096 (77.3x) | 100.0% pass, $15.72/1k | 98.0% pass, $0.67/1k | 95.7% ($1,504.64/mo) |
+| E-Commerce Refund & Fraud Triage (4 nodes) | 53 vs. 4,096 (77.3x) | 98.0% pass, $16.04/1k | 100.0% pass, $1.54/1k (Hybrid Retry) | 90.4% ($1,449.27/mo) |
+| Legal NDA Redline & Escalation (5 nodes) | 60 vs. 32,768 (546.1x) | 100.0% pass, $25.81/1k | 100.0% pass, $2.23/1k (Hybrid Retry) | 91.4% ($2,357.74/mo) |
+| B2B Inbound SDR & CRM Enrichment (4 nodes) | 53 vs. 4,096 (77.3x) | 100.0% pass, $15.72/1k | 98.0% pass, $0.67/1k (Static Mix) | 95.7% ($1,504.64/mo) |
 
 ## Documentation
 

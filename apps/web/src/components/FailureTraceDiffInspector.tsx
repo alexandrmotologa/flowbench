@@ -6,32 +6,54 @@ import type { MixEvaluationResult } from '@flowbench/runner';
 
 interface FailureTraceDiffInspectorProps {
   baseline: MixEvaluationResult;
+  pinnedMix: MixEvaluationResult | null;
   activeMix: MixEvaluationResult;
+  selectedCaseId: string;
+  onSelectCaseId: (caseId: string) => void;
 }
 
 type TraceFilter = 'all' | 'failed' | 'cascade';
 
 export function FailureTraceDiffInspector({
   baseline,
+  pinnedMix,
   activeMix,
+  selectedCaseId,
+  onSelectCaseId,
 }: FailureTraceDiffInspectorProps) {
   const [filter, setFilter] = useState<TraceFilter>('failed');
-  const [selectedCaseId, setSelectedCaseId] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [compareMode, setCompareMode] = useState<'baseline' | 'pinned'>('baseline');
+
+  const referenceMix =
+    compareMode === 'pinned' && pinnedMix ? pinnedMix : baseline;
 
   const filteredCases = useMemo(() => {
-    const list = activeMix.caseTraces.filter((trace) => {
+    const q = searchQuery.trim().toLowerCase();
+    const byTab = activeMix.caseTraces.filter((trace) => {
       if (filter === 'failed') return !trace.passed;
       if (filter === 'cascade') {
         return trace.nodeTraces.some((nt) => Boolean(nt.cascadedFrom));
       }
       return true;
     });
-    return list.length > 0 ? list : activeMix.caseTraces;
-  }, [activeMix.caseTraces, filter]);
+
+    const baseList = byTab.length > 0 || filter !== 'all' ? byTab : activeMix.caseTraces;
+    if (!q) return baseList;
+    return baseList.filter(
+      (c) =>
+        c.caseId.toLowerCase().includes(q) ||
+        c.category.toLowerCase().includes(q) ||
+        c.label.toLowerCase().includes(q) ||
+        (c.failureSummary ?? '').toLowerCase().includes(q),
+    );
+  }, [activeMix.caseTraces, filter, searchQuery]);
 
   const activeCase =
-    filteredCases.find((c) => c.caseId === selectedCaseId) ?? filteredCases[0];
-  const baselineCase = baseline.caseTraces.find(
+    filteredCases.find((c) => c.caseId === selectedCaseId) ??
+    filteredCases[0] ??
+    activeMix.caseTraces[0];
+  const referenceCase = referenceMix.caseTraces.find(
     (c) => c.caseId === activeCase?.caseId,
   );
 
@@ -76,6 +98,53 @@ export function FailureTraceDiffInspector({
       </div>
 
       <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '10px',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <div style={{ flex: '1 1 220px' }}>
+          <label htmlFor="trace-search-input" className="sr-only">
+            Filter test cases by ID, category, or failure message
+          </label>
+          <input
+            id="trace-search-input"
+            type="search"
+            className="fb-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter by case ID, category, or error..."
+          />
+        </div>
+
+        {pinnedMix && (
+          <div className="fb-tabs" role="tablist" aria-label="Reference mix selector">
+            <button
+              type="button"
+              role="tab"
+              className="fb-tab"
+              aria-selected={compareMode === 'baseline'}
+              onClick={() => setCompareMode('baseline')}
+            >
+              vs. All-frontier
+            </button>
+            <button
+              type="button"
+              role="tab"
+              className="fb-tab"
+              aria-selected={compareMode === 'pinned'}
+              onClick={() => setCompareMode('pinned')}
+            >
+              vs. Pinned mix
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div
         className="fb-table-wrap"
         style={{ maxHeight: '220px', overflowY: 'auto' }}
         tabIndex={0}
@@ -94,63 +163,73 @@ export function FailureTraceDiffInspector({
             </tr>
           </thead>
           <tbody>
-            {filteredCases.slice(0, 25).map((trace) => {
-              const isSelected = activeCase?.caseId === trace.caseId;
-              return (
-                <tr key={trace.caseId} data-active={isSelected}>
-                  <td style={{ whiteSpace: 'nowrap' }}>
-                    <button
-                      type="button"
-                      className="fb-row-btn"
-                      onClick={() => setSelectedCaseId(trace.caseId)}
-                    >
-                      {trace.caseId}
-                    </button>
-                  </td>
-                  <td style={{ whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
-                    {trace.category.replace(/_/g, ' ')}
-                  </td>
-                  <td>
-                    <span
-                      className={
-                        trace.passed
-                          ? 'fb-badge fb-badge-green'
-                          : 'fb-badge fb-badge-coral'
-                      }
-                    >
-                      {trace.passed ? 'Pass' : 'Fail'}
-                    </span>
-                  </td>
-                  <td className="num">${(trace.totalCostUsd * 1000).toFixed(2)}/1k</td>
-                  <td className="num">{trace.totalLatencyMs}ms</td>
-                  <td style={{ color: 'var(--text-muted)' }}>
-                    {trace.failureSummary ?? 'All assertions passed'}
-                  </td>
-                </tr>
-              );
-            })}
+            {filteredCases.length === 0 ? (
+              <tr style={{ cursor: 'default' }}>
+                <td colSpan={6} style={{ color: 'var(--text-muted)', textAlign: 'center' }}>
+                  No matching cases for current filter.
+                </td>
+              </tr>
+            ) : (
+              filteredCases.map((trace) => {
+                const isSelected = activeCase?.caseId === trace.caseId;
+                return (
+                  <tr key={trace.caseId} data-active={isSelected}>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <button
+                        type="button"
+                        className="fb-row-btn"
+                        onClick={() => onSelectCaseId(trace.caseId)}
+                      >
+                        {trace.caseId}
+                      </button>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
+                      {trace.category.replace(/_/g, ' ')}
+                    </td>
+                    <td>
+                      <span
+                        className={
+                          trace.passed
+                            ? 'fb-badge fb-badge-green'
+                            : 'fb-badge fb-badge-coral'
+                        }
+                      >
+                        {trace.passed ? 'Pass' : 'Fail'}
+                      </span>
+                    </td>
+                    <td className="num">${(trace.totalCostUsd * 1000).toFixed(2)}/1k</td>
+                    <td className="num">{trace.totalLatencyMs}ms</td>
+                    <td style={{ color: 'var(--text-muted)' }}>
+                      {trace.failureSummary ?? 'All assertions passed'}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
           </tbody>
         </table>
       </div>
 
-      {activeCase && baselineCase && (
+      {activeCase && referenceCase && (
         <div className="fb-trace-split">
           <div className="fb-trace-pane">
             <div className="fb-card-header">
               <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
-                All-frontier baseline ({baselineCase.caseId})
+                {compareMode === 'pinned' && pinnedMix
+                  ? `Pinned reference (${referenceCase.caseId})`
+                  : `All-frontier baseline (${referenceCase.caseId})`}
               </span>
               <span
                 className={
-                  baselineCase.passed
+                  referenceCase.passed
                     ? 'fb-badge fb-badge-green'
                     : 'fb-badge fb-badge-coral'
                 }
               >
-                {baselineCase.passed ? 'Pass' : 'Fail'}
+                {referenceCase.passed ? 'Pass' : 'Fail'}
               </span>
             </div>
-            {baselineCase.nodeTraces.map((nt) => (
+            {referenceCase.nodeTraces.map((nt) => (
               <div key={nt.nodeId} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <div
                   style={{
@@ -162,7 +241,11 @@ export function FailureTraceDiffInspector({
                   }}
                 >
                   <span>
-                    {nt.nodeName} ({getModelSpec(nt.modelId).displayName})
+                    {nt.nodeName} ({getModelSpec(nt.modelId).displayName}
+                    {nt.fallbackTriggered && nt.fallbackModelId
+                      ? ` -> ${getModelSpec(nt.fallbackModelId).displayName}`
+                      : ''}
+                    )
                   </span>
                   <span className="tabular mono">{nt.latencyMs}ms</span>
                 </div>
@@ -214,7 +297,11 @@ export function FailureTraceDiffInspector({
                     }}
                   >
                     <span>
-                      {nt.nodeName} ({getModelSpec(nt.modelId).displayName})
+                      {nt.nodeName} ({getModelSpec(nt.modelId).displayName}
+                      {nt.fallbackTriggered && nt.fallbackModelId
+                        ? ` -> ${getModelSpec(nt.fallbackModelId).displayName}`
+                        : ''}
+                      )
                     </span>
                     <span className="tabular mono">{nt.latencyMs}ms</span>
                   </div>

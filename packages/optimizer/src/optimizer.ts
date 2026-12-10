@@ -18,14 +18,22 @@ import type {
   OptimizationResult,
   OptimizerConfig,
   SensitivityProbeEntry,
+  SlaSweepPoint,
+  TokenOutlierCase,
 } from './types.js';
 
 function mixSignature(
   graph: WorkflowGraph,
   assignments: ModelMixAssignment,
+  fallbackAssignments?: Record<string, string>,
 ): string {
   return graph.llmNodes
-    .map((n) => `${n.id}:${normalizeModelId(assignments[n.id] ?? n.currentModel)}`)
+    .map((n) => {
+      const primary = normalizeModelId(assignments[n.id] ?? n.currentModel);
+      const fbRaw = fallbackAssignments?.[n.id];
+      const fb = fbRaw && normalizeModelId(fbRaw) !== primary ? `->${normalizeModelId(fbRaw)}` : '';
+      return `${n.id}:${primary}${fb}`;
+    })
     .join('|');
 }
 
@@ -210,6 +218,7 @@ export class FlowOptimizer {
     // Stage 2: Joint Coordinate & Beam Verification O(B)
     const beamQueue: Array<{
       mix: ModelMixAssignment;
+      fallback?: Record<string, string>;
       label: string;
       origin: CandidateEvaluation['origin'];
     }> = [];
@@ -317,16 +326,42 @@ export class FlowOptimizer {
       });
     }
 
+    // 2C-bis. Hybrid Retry Escalation candidate (fast primary + frontier schema/reasoning fallback)
+    const bottleneckIds = new Set(
+      sensitivitySummary
+        .filter((s) => s.classification === 'reasoning_bottleneck')
+        .map((s) => s.nodeId),
+    );
+    if (bottleneckIds.size > 0 || condIds.size > 0) {
+      const retryMix: ModelMixAssignment = {};
+      const retryFallback: Record<string, string> = {};
+      for (const node of graph.llmNodes) {
+        if (safeIds.has(node.id)) {
+          retryMix[node.id] = 'gemini-2.0-flash';
+        } else {
+          retryMix[node.id] = 'gemini-2.0-flash';
+          retryFallback[node.id] = baselineModel;
+        }
+      }
+      beamQueue.push({
+        mix: retryMix,
+        fallback: retryFallback,
+        label: `Hybrid Retry (Flash -> ${getModelSpec(baselineModel).displayName} fallback)`,
+        origin: 'stage2_beam',
+      });
+    }
+
     let stage2Sweeps = 0;
     for (const candidate of beamQueue) {
       if (stage2Sweeps >= beamBudget) break;
-      const sig = mixSignature(graph, candidate.mix);
+      const sig = mixSignature(graph, candidate.mix, candidate.fallback);
       if (seenMixes.has(sig)) continue;
 
       const evalResult = await runner.evaluateMix(graph, dataset, candidate.mix, {
         mode,
         cachedPromptDiscount,
         baselinePassFlags,
+        fallbackAssignments: candidate.fallback,
         providerKeys: config.providerKeys,
       });
       stage2Sweeps++;
@@ -423,6 +458,76 @@ export class FlowOptimizer {
     const exhaustiveSpaceSize = Math.pow(p, k);
     const totalSweeps = stage1Sweeps + stage2Sweeps;
 
+    // SLA sensitivity sweep across standard accuracy thresholds
+    const slaTargets = [0.9, 0.94, 0.96, 0.98, 0.99, 1.0];
+    const slaCurve: SlaSweepPoint[] = slaTargets.map((target) => {
+      const compliant = paretoFrontier
+        .filter((c) => c.passRate >= target)
+        .sort((a, b) => a.costPer1kRuns - b.costPer1kRuns);
+      const chosen = compliant[0];
+      if (!chosen) {
+        const bestAvailable =
+          [...paretoFrontier].sort((a, b) => b.passRate - a.passRate)[0] ??
+          allFrontierBaseline;
+        return {
+          slaTarget: target,
+          satisfied: false,
+          optimalLabel: bestAvailable.label,
+          optimalPassRate: bestAvailable.passRate,
+          optimalCostPer1k: bestAvailable.costPer1kRuns,
+          savingsPercent: bestAvailable.finOps.savingsPercent,
+        };
+      }
+      return {
+        slaTarget: target,
+        satisfied: true,
+        optimalLabel: chosen.label,
+        optimalPassRate: chosen.passRate,
+        optimalCostPer1k: chosen.costPer1kRuns,
+        savingsPercent: chosen.finOps.savingsPercent,
+      };
+    });
+
+    // Top 5 token outlier cases from the all-frontier baseline
+    const totalDatasetTokens = Math.max(
+      1,
+      allFrontierBaseline.caseTraces.reduce(
+        (sum, trace) =>
+          sum +
+          trace.nodeTraces.reduce(
+            (nSum, nt) => nSum + nt.inputTokens + nt.outputTokens,
+            0,
+          ),
+        0,
+      ),
+    );
+    const tokenOutliers: TokenOutlierCase[] = [...allFrontierBaseline.caseTraces]
+      .map((trace) => {
+        const inputTokens = trace.nodeTraces.reduce(
+          (acc, nt) => acc + nt.inputTokens,
+          0,
+        );
+        const outputTokens = trace.nodeTraces.reduce(
+          (acc, nt) => acc + nt.outputTokens,
+          0,
+        );
+        const totalTokens = inputTokens + outputTokens;
+        return {
+          caseId: trace.caseId,
+          label: trace.label,
+          category: trace.category,
+          inputTokens,
+          outputTokens,
+          totalTokens,
+          baselineCostPer1kEquivalent: Number((trace.totalCostUsd * 1000).toFixed(2)),
+          shareOfTotalTokensPercent: Number(
+            ((totalTokens / totalDatasetTokens) * 100).toFixed(2),
+          ),
+        };
+      })
+      .sort((a, b) => b.totalTokens - a.totalTokens)
+      .slice(0, 5);
+
     return {
       workflowName: graph.name,
       workflowFormat: graph.format,
@@ -439,6 +544,8 @@ export class FlowOptimizer {
       paretoFrontier,
       allCandidates,
       sensitivitySummary,
+      slaCurve,
+      tokenOutliers,
       searchStats: {
         llmNodeCount: k,
         candidateModelCount: p,

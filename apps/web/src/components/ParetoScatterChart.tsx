@@ -1,21 +1,31 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import { PushPin, PushPinSlash } from '@phosphor-icons/react';
 import type { CandidateEvaluation, OptimizationResult } from '@flowbench/optimizer';
 import type { MixEvaluationResult } from '@flowbench/runner';
 
 interface ParetoScatterChartProps {
   optimization: OptimizationResult;
   activeMix: MixEvaluationResult;
+  pinnedMix: MixEvaluationResult | null;
   minAccuracySla: number;
-  onSelectCandidate: (assignments: Record<string, string>) => void;
+  onSelectCandidate: (
+    assignments: Record<string, string>,
+    fallbackAssignments?: Record<string, string>,
+  ) => void;
+  onPinActiveMix: () => void;
+  onClearPin: () => void;
 }
 
 export function ParetoScatterChart({
   optimization,
   activeMix,
+  pinnedMix,
   minAccuracySla,
   onSelectCandidate,
+  onPinActiveMix,
+  onClearPin,
 }: ParetoScatterChartProps) {
   const [hovered, setHovered] = useState<CandidateEvaluation | null>(null);
 
@@ -29,10 +39,12 @@ export function ParetoScatterChart({
     const allCosts = [
       ...optimization.allCandidates.map((c) => c.costPer1kRuns),
       activeMix.costPer1kRuns,
+      ...(pinnedMix ? [pinnedMix.costPer1kRuns] : []),
     ];
     const allPass = [
       ...optimization.allCandidates.map((c) => c.passRate),
       activeMix.passRate,
+      ...(pinnedMix ? [pinnedMix.passRate] : []),
       minAccuracySla,
     ];
 
@@ -83,7 +95,7 @@ export function ParetoScatterChart({
       xTicks,
       yTicks,
     };
-  }, [optimization, activeMix, minAccuracySla]);
+  }, [optimization, activeMix, pinnedMix, minAccuracySla]);
 
   const inspected = hovered;
   const activeX = chart.xOf(activeMix.costPer1kRuns);
@@ -93,19 +105,47 @@ export function ParetoScatterChart({
   return (
     <section className="fb-card" aria-label="Cost vs accuracy Pareto frontier">
       <div className="fb-card-header">
-        <h2 className="fb-card-title">Cost vs. end-to-end pass rate</h2>
-        <span className="fb-badge fb-badge-blue tabular">
-          {optimization.paretoFrontier.length} Pareto points
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <h2 className="fb-card-title">Cost vs. end-to-end pass rate</h2>
+          <span className="fb-badge fb-badge-blue tabular">
+            {optimization.paretoFrontier.length} Pareto points
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          {pinnedMix ? (
+            <button
+              type="button"
+              className="fb-btn fb-btn-sm"
+              onClick={onClearPin}
+            >
+              <PushPinSlash size={15} weight="bold" />
+              Unpin reference
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="fb-btn fb-btn-sm"
+              onClick={onPinActiveMix}
+            >
+              <PushPin size={15} weight="bold" />
+              Pin active as reference
+            </button>
+          )}
+        </div>
       </div>
 
-      <div style={{ width: '100%', overflowX: 'auto' }} tabIndex={0} role="region" aria-label="Pareto scatter chart">
+      <div
+        style={{ width: '100%', overflowX: 'auto' }}
+        tabIndex={0}
+        role="region"
+        aria-label="Pareto scatter chart"
+      >
         <svg
           viewBox={`0 0 ${chart.width} ${chart.height}`}
           style={{ width: '100%', height: 'auto', minWidth: '300px', display: 'block' }}
         >
           <title>Pareto frontier comparing workflow cost per 1k runs against end-to-end pass rate</title>
-          {/* Horizontal gridlines */}
           {chart.yTicks.map((t, idx) => (
             <g key={idx}>
               <line
@@ -129,7 +169,6 @@ export function ParetoScatterChart({
             </g>
           ))}
 
-          {/* X axis ticks */}
           {chart.xTicks.map((t, idx) => (
             <g key={idx}>
               <line
@@ -153,7 +192,6 @@ export function ParetoScatterChart({
             </g>
           ))}
 
-          {/* Axis labels */}
           <text
             x={chart.pad.left + chart.innerW / 2}
             y={chart.height - 4}
@@ -164,7 +202,6 @@ export function ParetoScatterChart({
             Cost per 1,000 runs (USD)
           </text>
 
-          {/* SLA Threshold Line */}
           <line
             x1={chart.pad.left}
             y1={slaY}
@@ -185,7 +222,6 @@ export function ParetoScatterChart({
             SLA {(minAccuracySla * 100).toFixed(1)}%
           </text>
 
-          {/* Pareto Frontier Polyline */}
           {chart.frontierPath && (
             <path
               d={chart.frontierPath}
@@ -196,20 +232,25 @@ export function ParetoScatterChart({
             />
           )}
 
-          {/* Candidate points */}
           {optimization.allCandidates.map((cand) => {
             const cx = chart.xOf(cand.costPer1kRuns);
             const cy = chart.yOf(cand.passRate);
             const isOpt = cand.id === optimization.optimalMix.id;
             const isBase = cand.id === optimization.allFrontierBaseline.id;
+            const isHybrid = Boolean(
+              cand.fallbackAssignments &&
+                Object.keys(cand.fallbackAssignments).length > 0,
+            );
             const radius = isOpt || isBase ? 5.5 : cand.isParetoOptimal ? 4.5 : 3.5;
             const fill = isOpt
               ? '#10b981'
               : isBase
                 ? '#f59e0b'
-                : cand.isParetoOptimal
-                  ? '#38bdf8'
-                  : 'rgba(148, 163, 184, 0.45)';
+                : isHybrid
+                  ? '#a855f7'
+                  : cand.isParetoOptimal
+                    ? '#38bdf8'
+                    : 'rgba(148, 163, 184, 0.45)';
 
             return (
               <g
@@ -217,23 +258,20 @@ export function ParetoScatterChart({
                 role="button"
                 tabIndex={0}
                 aria-label={`${cand.label}: ${(cand.passRate * 100).toFixed(1)}% pass at $${cand.costPer1kRuns.toFixed(2)} per 1k`}
-                onClick={() => onSelectCandidate(cand.assignments)}
+                onClick={() =>
+                  onSelectCandidate(cand.assignments, cand.fallbackAssignments)
+                }
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    onSelectCandidate(cand.assignments);
+                    onSelectCandidate(cand.assignments, cand.fallbackAssignments);
                   }
                 }}
                 onMouseEnter={() => setHovered(cand)}
                 onMouseLeave={() => setHovered(null)}
                 style={{ cursor: 'pointer' }}
               >
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={radius + 5}
-                  fill="transparent"
-                />
+                <circle cx={cx} cy={cy} r={radius + 5} fill="transparent" />
                 <circle
                   cx={cx}
                   cy={cy}
@@ -246,10 +284,12 @@ export function ParetoScatterChart({
             );
           })}
 
-          {/* Direct labels on Optimal and Baseline */}
           <text
-            x={Math.min(chart.width - chart.pad.right - 4, chart.xOf(optimization.optimalMix.costPer1kRuns) + 9)}
-            y={chart.yOf(optimization.optimalMix.passRate) + 14}
+            x={Math.min(
+              chart.width - chart.pad.right - 4,
+              chart.xOf(optimization.optimalMix.costPer1kRuns) + 9,
+            )}
+            y={chart.yOf(optimization.optimalMix.passRate) + 15}
             fill="#6ee7b7"
             fontSize="10.5"
             fontWeight="600"
@@ -257,8 +297,11 @@ export function ParetoScatterChart({
             Pareto optimum
           </text>
           <text
-            x={Math.max(chart.pad.left + 4, chart.xOf(optimization.allFrontierBaseline.costPer1kRuns) - 8)}
-            y={chart.yOf(optimization.allFrontierBaseline.passRate) + 14}
+            x={Math.max(
+              chart.pad.left + 4,
+              chart.xOf(optimization.allFrontierBaseline.costPer1kRuns) - 8,
+            )}
+            y={chart.yOf(optimization.allFrontierBaseline.passRate) + 15}
             textAnchor="end"
             fill="#fcd34d"
             fontSize="10.5"
@@ -266,6 +309,18 @@ export function ParetoScatterChart({
           >
             All-frontier
           </text>
+
+          {/* Pinned Reference Marker (Diamond) */}
+          {pinnedMix && (
+            <g>
+              <polygon
+                points={`${chart.xOf(pinnedMix.costPer1kRuns)},${chart.yOf(pinnedMix.passRate) - 8} ${chart.xOf(pinnedMix.costPer1kRuns) + 8},${chart.yOf(pinnedMix.passRate)} ${chart.xOf(pinnedMix.costPer1kRuns)},${chart.yOf(pinnedMix.passRate) + 8} ${chart.xOf(pinnedMix.costPer1kRuns) - 8},${chart.yOf(pinnedMix.passRate)}`}
+                fill="none"
+                stroke="#f472b6"
+                strokeWidth="2"
+              />
+            </g>
+          )}
 
           {/* Active Mix Highlight Ring */}
           <circle
@@ -280,7 +335,6 @@ export function ParetoScatterChart({
         </svg>
       </div>
 
-      {/* Live readout bar */}
       <div
         style={{
           display: 'flex',
@@ -298,9 +352,8 @@ export function ParetoScatterChart({
           {inspected ? inspected.label : 'Active mixer configuration'}
         </span>
         <span className="tabular mono" style={{ color: 'var(--text-secondary)' }}>
-          Pass:{' '}
-          {((inspected?.passRate ?? activeMix.passRate) * 100).toFixed(1)}% | Cost:{' '}
-          ${(inspected?.costPer1kRuns ?? activeMix.costPer1kRuns).toFixed(2)}/1k | p95:{' '}
+          Pass: {((inspected?.passRate ?? activeMix.passRate) * 100).toFixed(1)}% | Cost: $
+          {(inspected?.costPer1kRuns ?? activeMix.costPer1kRuns).toFixed(2)}/1k | p95:{' '}
           {inspected?.p95LatencyMs ?? activeMix.p95LatencyMs}ms
           {(inspected?.mcnemarVsBaseline ?? activeMix.mcnemarVsBaseline)
             ? ` | McNemar p=${(inspected?.mcnemarVsBaseline ?? activeMix.mcnemarVsBaseline)!.pValue.toFixed(3)}`

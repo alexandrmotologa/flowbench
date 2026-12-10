@@ -48,6 +48,23 @@ Flags:
 - `--out-report <path>`: write full JSON ablation report.
 - `--out-junit <path>`: write JUnit XML SLA report for CI systems.
 - `--out-md <path>`: write Markdown summary report.
+- `--out-ts <path>`: write TypeScript routing map (`FLOWBENCH_MODEL_MAP`).
+- `--out-py <path>`: write Python LangGraph `init_chat_model` router.
+- `--out-litellm <path>`: write LiteLLM proxy `model_list` YAML.
+
+### `flowbench synth`
+
+Synthesizes a golden dataset JSON file directly from the prompt templates and schemas inside an `n8n` or LangGraph workflow.
+
+```bash
+flowbench synth \
+  --workflow examples/legal-nda/langgraph.json \
+  --count 30 \
+  --mode structural \
+  --out ./legal-nda.dataset.json
+```
+
+Use `--mode live --model gpt-4o` (with `OPENAI_API_KEY`) to generate domain-specific input payloads via a live LLM.
 
 ### `flowbench patch-n8n`
 

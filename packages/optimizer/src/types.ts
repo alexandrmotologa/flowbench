@@ -59,6 +59,26 @@ export interface SearchEfficiencyStats {
   reductionFactor: number;
 }
 
+export interface SlaSweepPoint {
+  slaTarget: number;
+  satisfied: boolean;
+  optimalLabel: string;
+  optimalPassRate: number;
+  optimalCostPer1k: number;
+  savingsPercent: number;
+}
+
+export interface TokenOutlierCase {
+  caseId: string;
+  label: string;
+  category: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  baselineCostPer1kEquivalent: number;
+  shareOfTotalTokensPercent: number;
+}
+
 export interface OptimizationResult {
   workflowName: string;
   workflowFormat: 'n8n' | 'langgraph';
@@ -75,5 +95,7 @@ export interface OptimizationResult {
   paretoFrontier: CandidateEvaluation[];
   allCandidates: CandidateEvaluation[];
   sensitivitySummary: NodeSensitivitySummary[];
+  slaCurve: SlaSweepPoint[];
+  tokenOutliers: TokenOutlierCase[];
   searchStats: SearchEfficiencyStats;
 }

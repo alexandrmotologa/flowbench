@@ -1,12 +1,16 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  exportCliPatchCommand,
   exportJsonReport,
   exportJUnitXml,
+  exportLiteLlmConfig,
   exportMarkdownReport,
   exportPatchedWorkflow,
+  exportPythonLangGraphRouter,
+  exportTypeScriptRouter,
 } from '@flowbench/exporters';
 import { FlowOptimizer } from '@flowbench/optimizer';
 import { type GoldenDataset, WorkflowRunner } from '@flowbench/runner';
@@ -91,7 +95,7 @@ describe('End-to-end optimizer, cascade propagation, exporters, and CLI', () => 
     expect(fraudStat!.cascadeFailureCount).toBeGreaterThan(0);
   });
 
-  it('executes CLI analyze command cleanly', () => {
+  it('executes CLI analyze and synth commands cleanly', () => {
     const out = execFileSync(
       'node',
       [
@@ -104,5 +108,92 @@ describe('End-to-end optimizer, cascade propagation, exporters, and CLI', () => 
     );
     expect(out).toContain('E-Commerce Refund & Fraud Triage');
     expect(out).toContain('intent_classifier');
+
+    const synthOutPath = resolve(process.cwd(), 'tests/.tmp-synth-dataset.json');
+    try {
+      const synthOut = execFileSync(
+        'node',
+        [
+          'apps/cli/dist/index.js',
+          'synth',
+          '--workflow',
+          'examples/legal-nda/langgraph.json',
+          '--count',
+          '10',
+          '--out',
+          synthOutPath,
+        ],
+        { cwd: process.cwd(), encoding: 'utf8' },
+      );
+      expect(synthOut).toContain('Synthesized 10 golden cases');
+      expect(existsSync(synthOutPath)).toBe(true);
+      const parsed = JSON.parse(readFileSync(synthOutPath, 'utf8')) as GoldenDataset;
+      expect(parsed.cases).toHaveLength(10);
+    } finally {
+      if (existsSync(synthOutPath)) {
+        rmSync(synthOutPath);
+      }
+    }
+  });
+
+  it('supports fallback escalation retries, SLA curve, token outliers, and code exporters', async () => {
+    const graph = parseWorkflow(
+      readFileSync(
+        resolve(process.cwd(), 'examples/ecommerce-refund/workflow.n8n.json'),
+        'utf8',
+      ),
+    );
+    const dataset = JSON.parse(
+      readFileSync(
+        resolve(process.cwd(), 'examples/ecommerce-refund/dataset.json'),
+        'utf8',
+      ),
+    ) as GoldenDataset;
+
+    const runner = new WorkflowRunner();
+    const noFallback = await runner.evaluateMix(graph, dataset, {
+      intent_classifier: 'gemini-2.0-flash',
+      order_policy_extractor: 'gemini-2.0-flash',
+      fraud_reasoner: 'gemini-2.0-flash',
+      empathy_reply_writer: 'gemini-2.0-flash',
+    });
+
+    const withFallback = await runner.evaluateMix(
+      graph,
+      dataset,
+      {
+        intent_classifier: 'gemini-2.0-flash',
+        order_policy_extractor: 'gemini-2.0-flash',
+        fraud_reasoner: 'gemini-2.0-flash',
+        empathy_reply_writer: 'gemini-2.0-flash',
+      },
+      {
+        fallbackAssignments: {
+          fraud_reasoner: 'claude-3-5-sonnet',
+        },
+      },
+    );
+
+    expect(withFallback.passRate).toBeGreaterThan(noFallback.passRate);
+    const fraudStat = withFallback.perNodeStats.find(
+      (s) => s.nodeId === 'fraud_reasoner',
+    );
+    expect(fraudStat!.fallbackTriggeredCount).toBeGreaterThan(0);
+
+    const optimizer = new FlowOptimizer();
+    const optResult = await optimizer.optimize(graph, dataset, runner);
+    expect(optResult.slaCurve.length).toBe(6);
+    expect(optResult.tokenOutliers.length).toBe(5);
+
+    const tsCode = exportTypeScriptRouter(graph, optResult.optimalMix.assignments, {
+      fraud_reasoner: 'claude-3-5-sonnet',
+    });
+    expect(tsCode).toContain('FLOWBENCH_MODEL_MAP');
+    const pyCode = exportPythonLangGraphRouter(graph, optResult.optimalMix.assignments);
+    expect(pyCode).toContain('init_chat_model');
+    const litellm = exportLiteLlmConfig(graph, optResult.optimalMix.assignments);
+    expect(litellm).toContain('model_list:');
+    const cliCmd = exportCliPatchCommand(graph, optResult.optimalMix.assignments);
+    expect(cliCmd).toContain('patch-n8n');
   });
 });

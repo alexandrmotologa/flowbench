@@ -46,6 +46,8 @@ export interface NodeExecutionTrace {
   nodeName: string;
   role: string;
   modelId: string;
+  fallbackModelId?: string;
+  fallbackTriggered?: boolean;
   inputSnapshot: Record<string, unknown>;
   output: Record<string, unknown>;
   schemaValid: boolean;
@@ -80,6 +82,8 @@ export interface PerNodeRunStats {
   nodeName: string;
   role: string;
   modelId: string;
+  fallbackModelId?: string;
+  fallbackTriggeredCount: number;
   nodePassRate: number;
   avgInputTokens: number;
   avgOutputTokens: number;
@@ -91,6 +95,7 @@ export interface PerNodeRunStats {
 export interface MixEvaluationResult {
   mixKey: string;
   assignments: Record<string, string>;
+  fallbackAssignments?: Record<string, string>;
   passRate: number;
   passedCount: number;
   totalCases: number;
@@ -120,6 +125,7 @@ export interface RunnerOptions {
   cachedPromptDiscount?: boolean;
   concurrency?: number;
   baselinePassFlags?: boolean[];
+  fallbackAssignments?: Record<string, string>;
   providerKeys?: LiveProviderKeys;
   useCache?: boolean;
 }

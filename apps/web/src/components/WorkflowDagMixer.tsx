@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { MODEL_CATALOG } from '@flowbench/metrics';
+import { getModelSpec, MODEL_CATALOG } from '@flowbench/metrics';
 import type { NodeSensitivitySummary } from '@flowbench/optimizer';
 import type { MixEvaluationResult } from '@flowbench/runner';
 import type { WorkflowGraph } from '@flowbench/workflow';
@@ -10,10 +10,12 @@ interface WorkflowDagMixerProps {
   graph: WorkflowGraph;
   activeMix: MixEvaluationResult;
   assignments: Record<string, string>;
+  fallbackAssignments: Record<string, string>;
   sensitivitySummary: NodeSensitivitySummary[];
   selectedNodeId: string;
   onSelectNode: (nodeId: string) => void;
   onChangeNodeModel: (nodeId: string, modelId: string) => void;
+  onChangeNodeFallback: (nodeId: string, fallbackModelId: string) => void;
 }
 
 function classificationBadge(
@@ -32,10 +34,12 @@ export function WorkflowDagMixer({
   graph,
   activeMix,
   assignments,
+  fallbackAssignments,
   sensitivitySummary,
   selectedNodeId,
   onSelectNode,
   onChangeNodeModel,
+  onChangeNodeFallback,
 }: WorkflowDagMixerProps) {
   const selectedNode =
     graph.llmNodes.find((n) => n.id === selectedNodeId) ?? graph.llmNodes[0];
@@ -46,6 +50,8 @@ export function WorkflowDagMixer({
     (s) => s.nodeId === selectedNode?.id,
   );
 
+  const nodeCount = Math.max(1, graph.llmNodes.length);
+
   return (
     <section className="fb-card" aria-label="Interactive workflow node mixer">
       <div className="fb-card-header">
@@ -55,12 +61,91 @@ export function WorkflowDagMixer({
         </span>
       </div>
 
+      {/* Topological DAG Minimap */}
+      <div
+        className="fb-minimap-strip"
+        tabIndex={0}
+        role="region"
+        aria-label="Topological workflow sequence"
+      >
+        {graph.llmNodes.map((node, idx) => {
+          const stats = activeMix.perNodeStats.find((s) => s.nodeId === node.id);
+          const nextStats =
+            idx < nodeCount - 1
+              ? activeMix.perNodeStats.find(
+                  (s) => s.nodeId === graph.llmNodes[idx + 1]?.id,
+                )
+              : undefined;
+          const hasConditionalOut = graph.edges.some(
+            (e) => e.from === node.id && e.edgeType === 'conditional',
+          );
+          const isCascadeEdge = (nextStats?.cascadeFailureCount ?? 0) > 0;
+          const isSelected = selectedNode?.id === node.id;
+          const hasFallback = Boolean(fallbackAssignments[node.id]);
+
+          return (
+            <React.Fragment key={node.id}>
+              <button
+                type="button"
+                className="fb-minimap-node"
+                aria-pressed={isSelected}
+                data-cascade={(stats?.cascadeFailureCount ?? 0) > 0}
+                onClick={() => onSelectNode(node.id)}
+              >
+                <span style={{ fontWeight: 600 }}>
+                  {idx + 1}. {node.name}
+                </span>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                  {getModelSpec(assignments[node.id] ?? node.currentModel).displayName}
+                  {hasFallback ? ' + fallback' : ''}
+                </span>
+              </button>
+
+              {idx < nodeCount - 1 && (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    flexShrink: 0,
+                    color: isCascadeEdge ? '#fca5a5' : 'var(--text-muted)',
+                    fontSize: '0.7rem',
+                    fontWeight: 600,
+                  }}
+                >
+                  {hasConditionalOut && (
+                    <span style={{ color: '#fcd34d' }}>IF</span>
+                  )}
+                  <svg width="18" height="12" viewBox="0 0 18 12">
+                    <line
+                      x1="0"
+                      y1="6"
+                      x2="13"
+                      y2="6"
+                      stroke={isCascadeEdge ? '#ef4444' : 'currentColor'}
+                      strokeWidth="1.6"
+                      strokeDasharray={hasConditionalOut ? '3 2' : undefined}
+                    />
+                    <polygon
+                      points="12,2.5 18,6 12,9.5"
+                      fill={isCascadeEdge ? '#ef4444' : 'currentColor'}
+                    />
+                  </svg>
+                </div>
+              )}
+            </React.Fragment>
+          );
+        })}
+      </div>
+
       <div className="fb-dag-grid">
         {graph.llmNodes.map((node, idx) => {
           const stats = activeMix.perNodeStats.find((s) => s.nodeId === node.id);
           const sens = sensitivitySummary.find((s) => s.nodeId === node.id);
           const badge = classificationBadge(sens?.classification);
           const currentModel = assignments[node.id] ?? node.currentModel;
+          const fallbackModel = fallbackAssignments[node.id] ?? '';
           const isSelected = selectedNode?.id === node.id;
           const hasConditionalOut = graph.edges.some(
             (e) => e.from === node.id && e.edgeType === 'conditional',
@@ -149,20 +234,28 @@ export function WorkflowDagMixer({
                 </div>
               </div>
 
-              {stats && stats.cascadeFailureCount > 0 && (
-                <div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                {fallbackModel && fallbackModel !== currentModel && (
+                  <span className="fb-badge fb-badge-blue tabular">
+                    Fallback: {getModelSpec(fallbackModel).displayName}
+                    {stats && stats.fallbackTriggeredCount > 0
+                      ? ` (${stats.fallbackTriggeredCount}x)`
+                      : ''}
+                  </span>
+                )}
+                {stats && stats.cascadeFailureCount > 0 && (
                   <span className="fb-badge fb-badge-coral tabular">
                     {stats.cascadeFailureCount} cascade failure
                     {stats.cascadeFailureCount > 1 ? 's' : ''}
                   </span>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           );
         })}
       </div>
 
-      {/* Selected Node Detail & Quick Model Swapper */}
+      {/* Selected Node Detail, Fallback Escalation & Quick Model Swapper */}
       {selectedNode && (
         <div
           style={{
@@ -227,6 +320,43 @@ export function WorkflowDagMixer({
                 </button>
               );
             })}
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              paddingTop: '6px',
+              borderTop: '1px solid var(--border-default)',
+            }}
+          >
+            <label
+              htmlFor="node-fallback-select"
+              style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}
+            >
+              Schema / reasoning fallback escalation
+            </label>
+            <select
+              id="node-fallback-select"
+              className="fb-select"
+              style={{ width: 'auto', minWidth: '220px' }}
+              value={fallbackAssignments[selectedNode.id] ?? ''}
+              onChange={(e) =>
+                onChangeNodeFallback(selectedNode.id, e.target.value)
+              }
+            >
+              <option value="">None (single model per node)</option>
+              {MODEL_CATALOG.filter((m) => m.tier === 'frontier' || m.tier === 'mid').map(
+                (spec) => (
+                  <option key={spec.id} value={spec.id}>
+                    Retry with {spec.displayName} on failure
+                  </option>
+                ),
+              )}
+            </select>
           </div>
 
           {selectedNode.systemPrompt && (

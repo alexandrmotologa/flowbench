@@ -34,16 +34,18 @@ export function SensitivityAndWaterfall({
   optimization,
   activeMix,
 }: SensitivityAndWaterfallProps) {
-  const [tab, setTab] = useState<'sensitivity' | 'waterfall'>('sensitivity');
+  const [tab, setTab] = useState<'sensitivity' | 'waterfall' | 'sla'>('sensitivity');
   const baseline = optimization.allFrontierBaseline;
 
   return (
-    <section className="fb-card" aria-label="Node sensitivity and latency breakdown">
+    <section className="fb-card" aria-label="Node sensitivity, latency, and SLA curve">
       <div className="fb-card-header">
         <h2 className="fb-card-title">
           {tab === 'sensitivity'
             ? 'Stage-1 node sensitivity matrix'
-            : 'Per-node p95 latency and cost'}
+            : tab === 'waterfall'
+              ? 'Per-node p95 latency and cost'
+              : 'SLA sensitivity & token outliers'}
         </h2>
         <div className="fb-tabs" role="tablist" aria-label="Analysis views">
           <button
@@ -53,7 +55,7 @@ export function SensitivityAndWaterfall({
             aria-selected={tab === 'sensitivity'}
             onClick={() => setTab('sensitivity')}
           >
-            Sensitivity matrix
+            Sensitivity
           </button>
           <button
             type="button"
@@ -64,10 +66,19 @@ export function SensitivityAndWaterfall({
           >
             Latency &amp; cost
           </button>
+          <button
+            type="button"
+            role="tab"
+            className="fb-tab"
+            aria-selected={tab === 'sla'}
+            onClick={() => setTab('sla')}
+          >
+            SLA &amp; outliers
+          </button>
         </div>
       </div>
 
-      {tab === 'sensitivity' ? (
+      {tab === 'sensitivity' && (
         <>
           <div
             className="fb-table-wrap"
@@ -133,7 +144,8 @@ export function SensitivityAndWaterfall({
             }}
           >
             <span>
-              Stage-1 perturbed one node at a time from {getModelSpec(optimization.baselineModel).displayName}.
+              Stage-1 perturbed one node at a time from{' '}
+              {getModelSpec(optimization.baselineModel).displayName}.
             </span>
             <span className="tabular mono">
               {optimization.searchStats.totalSweeps} sweeps vs{' '}
@@ -142,7 +154,9 @@ export function SensitivityAndWaterfall({
             </span>
           </div>
         </>
-      ) : (
+      )}
+
+      {tab === 'waterfall' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           {activeMix.perNodeStats.map((nodeStat) => {
             const baseNode = baseline.perNodeStats.find(
@@ -229,6 +243,85 @@ export function SensitivityAndWaterfall({
           })}
           <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
             Amber bar: all-frontier p95 latency. Blue bar: active mix p95 latency.
+          </div>
+        </div>
+      )}
+
+      {tab === 'sla' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div
+            className="fb-table-wrap"
+            tabIndex={0}
+            role="region"
+            aria-label="Cost by SLA threshold"
+          >
+            <table className="fb-table">
+              <thead>
+                <tr>
+                  <th>Target SLA</th>
+                  <th>Optimal configuration</th>
+                  <th className="num">Achieved pass</th>
+                  <th className="num">Cost / 1k</th>
+                  <th className="num">Savings</th>
+                </tr>
+              </thead>
+              <tbody>
+                {optimization.slaCurve.map((pt) => (
+                  <tr key={pt.slaTarget} style={{ cursor: 'default' }}>
+                    <td className="num" style={{ textAlign: 'left', fontWeight: 600 }}>
+                      {(pt.slaTarget * 100).toFixed(0)}%
+                    </td>
+                    <td style={{ color: 'var(--text-secondary)' }}>{pt.optimalLabel}</td>
+                    <td className="num">
+                      {(pt.optimalPassRate * 100).toFixed(1)}%
+                    </td>
+                    <td className="num">${pt.optimalCostPer1k.toFixed(2)}</td>
+                    <td
+                      className="num"
+                      style={{ color: pt.satisfied ? '#6ee7b7' : '#fcd34d', fontWeight: 600 }}
+                    >
+                      -{pt.savingsPercent.toFixed(1)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div
+            className="fb-table-wrap"
+            tabIndex={0}
+            role="region"
+            aria-label="Top 5 token outlier cases"
+          >
+            <table className="fb-table">
+              <thead>
+                <tr>
+                  <th>Top token outlier</th>
+                  <th>Category</th>
+                  <th className="num">Input tok</th>
+                  <th className="num">Output tok</th>
+                  <th className="num">Total tok</th>
+                </tr>
+              </thead>
+              <tbody>
+                {optimization.tokenOutliers.map((o) => (
+                  <tr key={o.caseId} style={{ cursor: 'default' }}>
+                    <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                      {o.caseId}
+                    </td>
+                    <td style={{ color: 'var(--text-secondary)' }}>
+                      {o.category.replace(/_/g, ' ')}
+                    </td>
+                    <td className="num">{o.inputTokens.toLocaleString()}</td>
+                    <td className="num">{o.outputTokens.toLocaleString()}</td>
+                    <td className="num" style={{ fontWeight: 600 }}>
+                      {o.totalTokens.toLocaleString()} ({o.shareOfTotalTokensPercent}%)
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

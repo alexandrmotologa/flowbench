@@ -22,9 +22,18 @@ import type {
   RunnerOptions,
 } from './types.js';
 
-function buildMixKey(graph: WorkflowGraph, assignments: ModelMixAssignment): string {
+function buildMixKey(
+  graph: WorkflowGraph,
+  assignments: ModelMixAssignment,
+  fallbackAssignments?: Record<string, string>,
+): string {
   return graph.llmNodes
-    .map((n) => `${n.id}=${normalizeModelId(assignments[n.id] ?? n.currentModel)}`)
+    .map((n) => {
+      const primary = normalizeModelId(assignments[n.id] ?? n.currentModel);
+      const fbRaw = fallbackAssignments?.[n.id];
+      const fb = fbRaw ? `->${normalizeModelId(fbRaw)}` : '';
+      return `${n.id}=${primary}${fb}`;
+    })
     .join('|');
 }
 
@@ -40,7 +49,6 @@ function interpolateOutcomeForModel(
     return modelOutcomes[targetModelId]!;
   }
 
-  // Find closest capability model recorded on this case
   const targetSpec = getModelSpec(normalized);
   const candidates = Object.entries(modelOutcomes);
   if (candidates.length === 0) {
@@ -101,8 +109,8 @@ function interpolatePrompt(
 
 /**
  * Executes a multi-node workflow DAG across a golden dataset in topological order.
- * Supports both deterministic empirical replay (with cross-node cascade propagation)
- * and live HTTP provider execution.
+ * Supports deterministic empirical replay (with cascade propagation and optional fallback retry),
+ * as well as live HTTP provider execution.
  */
 export class WorkflowRunner {
   private readonly mixCache = new CompletionCache<MixEvaluationResult>();
@@ -122,7 +130,8 @@ export class WorkflowRunner {
     const mode = options.mode ?? 'replay';
     const cachedDiscount = options.cachedPromptDiscount ?? false;
     const useCache = options.useCache ?? true;
-    const mixKey = `${mode}:${cachedDiscount ? 'cached' : 'std'}:${buildMixKey(graph, assignments)}`;
+    const fallbackAssignments = options.fallbackAssignments;
+    const mixKey = `${mode}:${cachedDiscount ? 'cached' : 'std'}:${buildMixKey(graph, assignments, fallbackAssignments)}`;
 
     if (useCache && mode === 'replay') {
       const cached = this.mixCache.get(mixKey);
@@ -153,6 +162,8 @@ export class WorkflowRunner {
       {
         node: WorkflowNode;
         modelId: string;
+        fallbackModelId?: string;
+        fallbackTriggeredCount: number;
         passes: number;
         totalInputTokens: number;
         totalOutputTokens: number;
@@ -166,9 +177,16 @@ export class WorkflowRunner {
       const modelId = normalizeModelId(
         assignments[llmNode.id] ?? llmNode.currentModel,
       );
+      const fbRaw = fallbackAssignments?.[llmNode.id];
+      const fallbackModelId =
+        fbRaw && normalizeModelId(fbRaw) !== modelId
+          ? normalizeModelId(fbRaw)
+          : undefined;
       perNodeAgg.set(llmNode.id, {
         node: llmNode,
         modelId,
+        fallbackModelId,
+        fallbackTriggeredCount: 0,
         passes: 0,
         totalInputTokens: 0,
         totalOutputTokens: 0,
@@ -195,6 +213,12 @@ export class WorkflowRunner {
         if (!node || !node.isLlm) continue;
 
         const modelId = normalizeModelId(assignments[node.id] ?? node.currentModel);
+        const fbRaw = fallbackAssignments?.[node.id];
+        const fallbackModelId =
+          fbRaw && normalizeModelId(fbRaw) !== modelId
+            ? normalizeModelId(fbRaw)
+            : undefined;
+
         const inputSnapshot = JSON.parse(JSON.stringify(state)) as Record<
           string,
           unknown
@@ -209,41 +233,65 @@ export class WorkflowRunner {
         let branchDecision: string | undefined;
         let failureReason: string | undefined;
         let cascadedFrom: string | undefined;
+        let fallbackTriggered = false;
+        let costUsd = 0;
 
         if (mode === 'live' && liveClient) {
           const userPrompt = interpolatePrompt(node.promptTemplate, state);
-          const cacheKey = this.liveNodeCache.buildKey({
-            nodeId: node.id,
-            modelId,
-            system: node.systemPrompt,
-            userPrompt,
-          });
-          let liveResp = this.liveNodeCache.get(cacheKey);
-          if (!liveResp) {
-            const resp = await liveClient.complete({
-              modelId,
-              systemPrompt: node.systemPrompt,
+          const runLiveCall = async (targetModel: string) => {
+            const cacheKey = this.liveNodeCache.buildKey({
+              nodeId: node.id,
+              modelId: targetModel,
+              system: node.systemPrompt,
               userPrompt,
             });
-            liveResp = {
-              output: resp.parsedJson ?? { raw_text: resp.content },
-              inputTokens: resp.inputTokens,
-              outputTokens: resp.outputTokens,
-              latencyMs: resp.latencyMs,
-            };
-            this.liveNodeCache.set(cacheKey, liveResp);
+            let liveResp = this.liveNodeCache.get(cacheKey);
+            if (!liveResp) {
+              const resp = await liveClient.complete({
+                modelId: targetModel,
+                systemPrompt: node.systemPrompt,
+                userPrompt,
+              });
+              liveResp = {
+                output: resp.parsedJson ?? { raw_text: resp.content },
+                inputTokens: resp.inputTokens,
+                outputTokens: resp.outputTokens,
+                latencyMs: resp.latencyMs,
+              };
+              this.liveNodeCache.set(cacheKey, liveResp);
+            }
+            return liveResp;
+          };
+
+          const primaryResp = await runLiveCall(modelId);
+          output = primaryResp.output;
+          inputTokens = primaryResp.inputTokens;
+          outputTokens = primaryResp.outputTokens;
+          latencyMs = primaryResp.latencyMs;
+          costUsd = computeCallCostUsd(modelId, inputTokens, outputTokens, cachedDiscount);
+
+          const primarySchemaCheck = validateJsonSchema(output, node.outputSchema);
+          if (!primarySchemaCheck.valid && fallbackModelId) {
+            fallbackTriggered = true;
+            const fbResp = await runLiveCall(fallbackModelId);
+            output = fbResp.output;
+            inputTokens += fbResp.inputTokens;
+            outputTokens += fbResp.outputTokens;
+            latencyMs += fbResp.latencyMs;
+            costUsd += computeCallCostUsd(
+              fallbackModelId,
+              fbResp.inputTokens,
+              fbResp.outputTokens,
+              cachedDiscount,
+            );
           }
-          output = liveResp.output;
-          inputTokens = liveResp.inputTokens;
-          outputTokens = liveResp.outputTokens;
-          latencyMs = liveResp.latencyMs;
+
           if (typeof output.branch === 'string') {
             branchDecision = output.branch;
           } else if (typeof output.decision === 'string') {
             branchDecision = output.decision;
           }
         } else {
-          // Replay mode: look up empirical node execution + apply topological cascade checks
           if (nodeSpec) {
             const outcome = interpolateOutcomeForModel(
               nodeSpec.modelOutcomes,
@@ -259,8 +307,8 @@ export class WorkflowRunner {
             recordedSchemaValid = outcome.schemaValid;
             branchDecision = outcome.branchDecision;
             failureReason = outcome.failureReason;
+            costUsd = computeCallCostUsd(modelId, inputTokens, outputTokens, cachedDiscount);
 
-            // Check upstream dependencies for compounding cascade failures
             for (const depId of nodeSpec.dependsOnNodes ?? []) {
               const depFailure = failedNodes.get(depId);
               if (depFailure) {
@@ -287,6 +335,38 @@ export class WorkflowRunner {
                 }
               }
             }
+
+            // Fallback escalation retry when primary node call fails schema or reasoning check
+            const primarySchema = validateJsonSchema(output, node.outputSchema);
+            const primaryFailed =
+              !recordedSchemaValid || !primarySchema.valid || Boolean(failureReason);
+
+            if (primaryFailed && !cascadedFrom && fallbackModelId) {
+              fallbackTriggered = true;
+              const fbOutcome = interpolateOutcomeForModel(
+                nodeSpec.modelOutcomes,
+                fallbackModelId,
+              );
+              output = JSON.parse(JSON.stringify(fbOutcome.output)) as Record<
+                string,
+                unknown
+              >;
+              recordedSchemaValid = fbOutcome.schemaValid;
+              branchDecision = fbOutcome.branchDecision;
+              failureReason = fbOutcome.failureReason;
+
+              inputTokens += fbOutcome.inputTokens;
+              outputTokens += fbOutcome.outputTokens;
+              latencyMs += fbOutcome.latencyMs;
+              costUsd += computeCallCostUsd(
+                fallbackModelId,
+                fbOutcome.inputTokens,
+                fbOutcome.outputTokens,
+                cachedDiscount,
+              );
+            }
+          } else {
+            costUsd = computeCallCostUsd(modelId, inputTokens, outputTokens, cachedDiscount);
           }
         }
 
@@ -308,16 +388,9 @@ export class WorkflowRunner {
           actualBranch = branchDecision;
         }
 
-        const costUsd = computeCallCostUsd(
-          modelId,
-          inputTokens,
-          outputTokens,
-          cachedDiscount,
-        );
         totalLatencyMs += latencyMs;
         totalCostUsd += costUsd;
 
-        // Propagate node output into DAG shared state for downstream nodes
         state[node.id] = output;
         Object.assign(state, output);
 
@@ -328,6 +401,9 @@ export class WorkflowRunner {
           }
           if (cascadedFrom) {
             agg.cascadeFailures += 1;
+          }
+          if (fallbackTriggered) {
+            agg.fallbackTriggeredCount += 1;
           }
           agg.totalInputTokens += inputTokens;
           agg.totalOutputTokens += outputTokens;
@@ -340,6 +416,8 @@ export class WorkflowRunner {
           nodeName: node.name,
           role: node.role,
           modelId,
+          fallbackModelId: fallbackTriggered ? fallbackModelId : undefined,
+          fallbackTriggered,
           inputSnapshot,
           output,
           schemaValid,
@@ -398,7 +476,6 @@ export class WorkflowRunner {
       };
     };
 
-    // Process cases in bounded concurrency batches
     for (let i = 0; i < dataset.cases.length; i += concurrency) {
       const batch = dataset.cases.slice(i, i + concurrency);
       const results = await Promise.all(batch.map(executeSingleCase));
@@ -424,6 +501,8 @@ export class WorkflowRunner {
         nodeName: node.name,
         role: node.role,
         modelId: agg.modelId,
+        fallbackModelId: agg.fallbackModelId,
+        fallbackTriggeredCount: agg.fallbackTriggeredCount,
         nodePassRate: Number((agg.passes / denom).toFixed(4)),
         avgInputTokens: Math.round(agg.totalInputTokens / denom),
         avgOutputTokens: Math.round(agg.totalOutputTokens / denom),
@@ -441,6 +520,9 @@ export class WorkflowRunner {
           normalizeModelId(assignments[n.id] ?? n.currentModel),
         ]),
       ),
+      fallbackAssignments: fallbackAssignments
+        ? { ...fallbackAssignments }
+        : undefined,
       passRate,
       passedCount,
       totalCases,

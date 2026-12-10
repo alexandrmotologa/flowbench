@@ -4,13 +4,23 @@ import { dirname, resolve } from 'node:path';
 import {
   exportJsonReport,
   exportJUnitXml,
+  exportLiteLlmConfig,
   exportMarkdownReport,
   exportPatchedWorkflow,
+  exportPythonLangGraphRouter,
+  exportTypeScriptRouter,
   type FlowbenchReportDocument,
 } from '@flowbench/exporters';
-import { computeCallCostUsd, getModelSpec } from '@flowbench/metrics';
+import { computeCallCostUsd, getModelSpec, MODEL_CATALOG } from '@flowbench/metrics';
 import { FlowOptimizer } from '@flowbench/optimizer';
-import { type GoldenDataset, WorkflowRunner } from '@flowbench/runner';
+import {
+  type CaseNodeSpec,
+  type GoldenDataset,
+  type GoldenTestCase,
+  LiveProviderClient,
+  type RecordedModelOutcome,
+  WorkflowRunner,
+} from '@flowbench/runner';
 import { parseWorkflow } from '@flowbench/workflow';
 
 interface ParsedArgs {
@@ -80,6 +90,7 @@ Commands:
   analyze     Inspect an n8n or LangGraph workflow DAG and baseline cost
   optimize    Run 2-stage sensitivity probe and Pareto beam solver
   patch-n8n   Apply model assignments or report optimum to a workflow JSON
+  synth       Synthesize a golden dataset JSON from an n8n or LangGraph workflow
   report      Convert flowbench.report.json into Markdown or JUnit XML
   init        Scaffold flowbench.config.json and GitHub Actions SLA workflow
 
@@ -196,6 +207,27 @@ async function runOptimize(flags: Record<string, string | boolean>): Promise<num
   if (typeof flags['out-md'] === 'string') {
     await writeTextFile(flags['out-md'], exportMarkdownReport(result, patch));
     console.log(`Wrote Markdown report: ${flags['out-md']}`);
+  }
+  if (typeof flags['out-ts'] === 'string') {
+    await writeTextFile(
+      flags['out-ts'],
+      exportTypeScriptRouter(graph, result.optimalMix.assignments, result.optimalMix.fallbackAssignments),
+    );
+    console.log(`Wrote TypeScript router: ${flags['out-ts']}`);
+  }
+  if (typeof flags['out-py'] === 'string') {
+    await writeTextFile(
+      flags['out-py'],
+      exportPythonLangGraphRouter(graph, result.optimalMix.assignments, result.optimalMix.fallbackAssignments),
+    );
+    console.log(`Wrote Python LangGraph router: ${flags['out-py']}`);
+  }
+  if (typeof flags['out-litellm'] === 'string') {
+    await writeTextFile(
+      flags['out-litellm'],
+      exportLiteLlmConfig(graph, result.optimalMix.assignments),
+    );
+    console.log(`Wrote LiteLLM YAML config: ${flags['out-litellm']}`);
   }
 
   if (!result.slaSatisfied) {
@@ -322,6 +354,138 @@ jobs:
   return 0;
 }
 
+async function runSynth(flags: Record<string, string | boolean>): Promise<number> {
+  const workflowPath = requireStringFlag(flags, 'workflow');
+  const outPath = requireStringFlag(flags, 'out');
+  const count =
+    typeof flags.count === 'string' ? Math.max(5, Math.min(200, Number(flags.count))) : 30;
+  const mode = flags.mode === 'live' ? 'live' : 'structural';
+  const synthModel = typeof flags.model === 'string' ? flags.model : 'gpt-4o';
+
+  const raw = await readFile(resolve(workflowPath), 'utf8');
+  const graph = parseWorkflow(raw);
+
+  // Extract template placeholder variables across all LLM nodes
+  const inputVars = new Set<string>();
+  for (const node of graph.llmNodes) {
+    const matches = node.promptTemplate.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g);
+    for (const m of matches) {
+      if (m[1]) inputVars.add(m[1]);
+    }
+  }
+  if (inputVars.size === 0) {
+    inputVars.add('payload');
+  }
+
+  let liveInputs: Array<Record<string, unknown>> = [];
+  if (mode === 'live') {
+    const client = new LiveProviderClient({
+      openai: process.env.OPENAI_API_KEY,
+      anthropic: process.env.ANTHROPIC_API_KEY,
+      google: process.env.GEMINI_API_KEY,
+      groq: process.env.GROQ_API_KEY,
+      deepseek: process.env.DEEPSEEK_API_KEY,
+      ollamaBaseUrl: process.env.OLLAMA_HOST,
+    });
+    const resp = await client.complete({
+      modelId: synthModel,
+      systemPrompt:
+        'Generate realistic test input payloads as a JSON object with key "cases" containing an array of input objects.',
+      userPrompt: `Workflow: ${graph.name}\nNodes: ${graph.llmNodes.map((n) => `${n.name} (${n.role})`).join(', ')}\nInput fields: ${Array.from(inputVars).join(', ')}\nGenerate ${Math.min(count, 25)} diverse test cases including edge cases.`,
+      maxTokens: 2048,
+    });
+    const parsedCases = resp.parsedJson?.cases;
+    if (Array.isArray(parsedCases)) {
+      liveInputs = parsedCases.filter(
+        (c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object',
+      );
+    }
+  }
+
+  const cases: GoldenTestCase[] = [];
+  for (let i = 0; i < count; i++) {
+    const idx = i + 1;
+    const baseInput = liveInputs[i % Math.max(1, liveInputs.length)] ?? {};
+    const populatedInput: Record<string, unknown> = {};
+    for (const v of inputVars) {
+      populatedInput[v] = baseInput[v] ?? `${v}_sample_${idx}`;
+    }
+
+    const nodeSpecs: Record<string, CaseNodeSpec> = {};
+    graph.llmNodes.forEach((node, pos) => {
+      const prev = pos > 0 ? graph.llmNodes[pos - 1] : undefined;
+      const baseIn =
+        node.avgInputTokensHint ??
+        Math.max(260, Math.round((node.systemPrompt.length + node.promptTemplate.length) * 0.6) + 220);
+      const baseOut = node.avgOutputTokensHint ?? 120;
+
+      const modelOutcomes: Record<string, RecordedModelOutcome> = {};
+      for (const spec of MODEL_CATALOG) {
+        const threshold = node.role === 'reasoner' ? 0.85 : 0.72;
+        const cap =
+          node.role === 'reasoner'
+            ? spec.reasoningStrength
+            : spec.instructionStrength * 0.7 + spec.reasoningStrength * 0.3;
+        const deterministic = (((idx * 37 + pos * 19 + spec.id.length) % 100) / 100);
+        const fail = deterministic < Math.max(0, (threshold - cap) * 0.8);
+
+        modelOutcomes[spec.id] = {
+          output: {
+            [`${node.id}_ok`]: !fail,
+            status: fail ? 'degraded' : 'verified',
+          },
+          schemaValid: !fail || node.role !== 'extractor',
+          inputTokens: baseIn + (idx % 25),
+          outputTokens: baseOut + (idx % 15),
+          latencyMs: Math.round(spec.baseLatencyMs + baseOut * spec.msPerOutputToken),
+          failureReason: fail
+            ? `${node.name} failed structural check under ${spec.displayName}`
+            : undefined,
+        };
+      }
+
+      nodeSpecs[node.id] = {
+        dependsOnNodes: prev ? [prev.id] : undefined,
+        modelOutcomes,
+      };
+    });
+
+    const lastNode = graph.llmNodes[graph.llmNodes.length - 1];
+    cases.push({
+      id: `synth-${String(idx).padStart(2, '0')}`,
+      label: `${graph.name} Case #${idx}`,
+      category: idx % 5 === 0 ? 'edge_case' : 'standard',
+      input: populatedInput,
+      assertions: lastNode
+        ? [
+            {
+              id: 'terminal_ok',
+              description: `Node ${lastNode.name} succeeds without cascade failure`,
+              path: `${lastNode.id}_ok`,
+              operator: 'equals',
+              expected: true,
+            },
+          ]
+        : [],
+      nodeSpecs,
+    });
+  }
+
+  const dataset: GoldenDataset = {
+    id: `synth-${Date.now()}`,
+    name: `${graph.name} (Synthesized ${count} Cases)`,
+    domain: graph.format === 'n8n' ? 'n8n Automation' : 'LangGraph Pipeline',
+    description: `Golden evaluation dataset synthesized via flowbench synth (${mode} mode).`,
+    baselineModel: graph.llmNodes[0]?.currentModel || 'claude-3-5-sonnet',
+    defaultMonthlyRuns: 100000,
+    cases,
+  };
+
+  await writeTextFile(outPath, JSON.stringify(dataset, null, 2));
+  console.log(`Synthesized ${cases.length} golden cases (${mode} mode) -> ${outPath}`);
+  return 0;
+}
+
 async function main(): Promise<void> {
   const { command, flags, maps } = parseCliArgs(process.argv);
   if (command === 'help' || command === '--help' || command === '-h') {
@@ -339,6 +503,9 @@ async function main(): Promise<void> {
       break;
     case 'patch-n8n':
       code = await runPatchN8n(flags, maps);
+      break;
+    case 'synth':
+      code = await runSynth(flags);
       break;
     case 'report':
       code = await runReport(flags);

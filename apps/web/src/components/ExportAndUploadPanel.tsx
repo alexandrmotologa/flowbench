@@ -1,23 +1,32 @@
 'use client';
 
-import React, { useState } from 'react';
-import { DownloadSimple, Play, UploadSimple } from '@phosphor-icons/react';
+import React, { useMemo, useState } from 'react';
+import { Copy, DownloadSimple, Play, UploadSimple } from '@phosphor-icons/react';
 import {
+  exportCliPatchCommand,
   exportJsonReport,
   exportJUnitXml,
+  exportLiteLlmConfig,
   exportMarkdownReport,
+  exportPythonLangGraphRouter,
+  exportTypeScriptRouter,
 } from '@flowbench/exporters';
 import { MODEL_CATALOG } from '@flowbench/metrics';
 import type { OptimizationResult } from '@flowbench/optimizer';
+import type { GoldenTestCase } from '@flowbench/runner';
 import type { PatchResult, WorkflowGraph } from '@flowbench/workflow';
 
 interface ExportAndUploadPanelProps {
   graph: WorkflowGraph;
   altLangGraph?: WorkflowGraph;
+  assignments: Record<string, string>;
+  fallbackAssignments: Record<string, string>;
+  selectedCase?: GoldenTestCase;
   patchResult: PatchResult;
   optimization: OptimizationResult;
-  onLoadCustomWorkflow: (rawText: string) => void;
+  onLoadCustomWorkflow: (rawText: string, rawDatasetText?: string) => void;
   onLoadLangGraphVariant?: () => void;
+  onNotify: (message: string) => void;
   customError: string | null;
 }
 
@@ -36,16 +45,23 @@ function triggerDownload(filename: string, content: string, mimeType: string): v
 export function ExportAndUploadPanel({
   graph,
   altLangGraph,
+  assignments,
+  fallbackAssignments,
+  selectedCase,
   patchResult,
   optimization,
   onLoadCustomWorkflow,
   onLoadLangGraphVariant,
+  onNotify,
   customError,
 }: ExportAndUploadPanelProps) {
-  const [activeTab, setActiveTab] = useState<'diff' | 'upload' | 'probe'>('diff');
+  const [activeTab, setActiveTab] = useState<'diff' | 'code' | 'upload' | 'probe'>('diff');
+  const [codeLang, setCodeLang] = useState<'ts' | 'py' | 'litellm' | 'cli'>('ts');
   const [customJson, setCustomJson] = useState('');
+  const [customDatasetText, setCustomDatasetText] = useState('');
 
-  // BYOK Live Probe state
+  // BYOK Live Probe state (Single Node vs End-to-End Selected Case)
+  const [probeMode, setProbeMode] = useState<'single' | 'e2e'>('single');
   const [probeNodeId, setProbeNodeId] = useState(graph.llmNodes[0]?.id ?? '');
   const [probeModelId, setProbeModelId] = useState('gemini-2.0-flash');
   const [probeApiKey, setProbeApiKey] = useState('');
@@ -62,12 +78,40 @@ export function ExportAndUploadPanel({
   const patchedFilename =
     graph.format === 'n8n' ? 'workflow.optimized.n8n.json' : 'langgraph.optimized.json';
 
-  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  const generatedCode = useMemo(() => {
+    if (codeLang === 'ts') {
+      return exportTypeScriptRouter(graph, assignments, fallbackAssignments);
+    }
+    if (codeLang === 'py') {
+      return exportPythonLangGraphRouter(graph, assignments, fallbackAssignments);
+    }
+    if (codeLang === 'litellm') {
+      return exportLiteLlmConfig(graph, assignments);
+    }
+    return exportCliPatchCommand(graph, assignments);
+  }, [codeLang, graph, assignments, fallbackAssignments]);
+
+  async function handleWorkflowFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
     setCustomJson(text);
-    onLoadCustomWorkflow(text);
+    onLoadCustomWorkflow(text, customDatasetText);
+  }
+
+  async function handleDatasetFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setCustomDatasetText(text);
+    if (customJson.trim()) {
+      onLoadCustomWorkflow(customJson, text);
+    }
+  }
+
+  async function handleCopyCode() {
+    await navigator.clipboard.writeText(generatedCode);
+    onNotify('Copied generated integration code');
   }
 
   async function handleRunLiveProbe(e: React.FormEvent) {
@@ -76,15 +120,34 @@ export function ExportAndUploadPanel({
     setProbeError(null);
     setProbeResult(null);
     try {
+      const payload =
+        probeMode === 'e2e'
+          ? {
+              mode: 'e2e',
+              apiKey: probeApiKey,
+              initialInput: selectedCase?.input ?? { input: probePrompt },
+              nodes: graph.llmNodes.map((n) => ({
+                id: n.id,
+                name: n.name,
+                modelId: assignments[n.id] ?? n.currentModel,
+                fallbackModelId: fallbackAssignments[n.id],
+                systemPrompt: n.systemPrompt,
+                promptTemplate: n.promptTemplate,
+                outputSchema: n.outputSchema,
+              })),
+            }
+          : {
+              mode: 'single',
+              modelId: probeModelId,
+              systemPrompt: selectedProbeNode?.systemPrompt ?? '',
+              userPrompt: probePrompt,
+              apiKey: probeApiKey,
+            };
+
       const res = await fetch('/api/probe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          modelId: probeModelId,
-          systemPrompt: selectedProbeNode?.systemPrompt ?? '',
-          userPrompt: probePrompt,
-          apiKey: probeApiKey,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json()) as Record<string, unknown>;
       if (!res.ok) {
@@ -116,6 +179,15 @@ export function ExportAndUploadPanel({
             type="button"
             role="tab"
             className="fb-tab"
+            aria-selected={activeTab === 'code'}
+            onClick={() => setActiveTab('code')}
+          >
+            Code export
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="fb-tab"
             aria-selected={activeTab === 'upload'}
             onClick={() => setActiveTab('upload')}
           >
@@ -136,9 +208,10 @@ export function ExportAndUploadPanel({
           <button
             type="button"
             className="fb-btn fb-btn-emerald fb-btn-sm"
-            onClick={() =>
-              triggerDownload(patchedFilename, patchResult.patchedJson, 'application/json')
-            }
+            onClick={() => {
+              triggerDownload(patchedFilename, patchResult.patchedJson, 'application/json');
+              onNotify(`Downloaded ${patchedFilename}`);
+            }}
           >
             <DownloadSimple size={16} weight="bold" />
             Export {graph.format === 'n8n' ? 'n8n JSON' : 'LangGraph JSON'}
@@ -146,39 +219,42 @@ export function ExportAndUploadPanel({
           <button
             type="button"
             className="fb-btn fb-btn-sm"
-            onClick={() =>
+            onClick={() => {
               triggerDownload(
                 'flowbench.report.json',
                 exportJsonReport(optimization, patchResult),
                 'application/json',
-              )
-            }
+              );
+              onNotify('Downloaded flowbench.report.json');
+            }}
           >
             Report JSON
           </button>
           <button
             type="button"
             className="fb-btn fb-btn-sm"
-            onClick={() =>
+            onClick={() => {
               triggerDownload(
                 'flowbench.junit.xml',
                 exportJUnitXml(optimization),
                 'application/xml',
-              )
-            }
+              );
+              onNotify('Downloaded flowbench.junit.xml');
+            }}
           >
             JUnit XML
           </button>
           <button
             type="button"
             className="fb-btn fb-btn-sm"
-            onClick={() =>
+            onClick={() => {
               triggerDownload(
                 'flowbench.report.md',
                 exportMarkdownReport(optimization, patchResult),
                 'text/markdown',
-              )
-            }
+              );
+              onNotify('Downloaded flowbench.report.md');
+            }}
           >
             Markdown
           </button>
@@ -248,16 +324,92 @@ export function ExportAndUploadPanel({
         </div>
       )}
 
+      {activeTab === 'code' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              gap: '10px',
+              alignItems: 'center',
+            }}
+          >
+            <div className="fb-tabs" role="tablist" aria-label="Code export format">
+              <button
+                type="button"
+                role="tab"
+                className="fb-tab"
+                aria-selected={codeLang === 'ts'}
+                onClick={() => setCodeLang('ts')}
+              >
+                TypeScript
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="fb-tab"
+                aria-selected={codeLang === 'py'}
+                onClick={() => setCodeLang('py')}
+              >
+                Python LangGraph
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="fb-tab"
+                aria-selected={codeLang === 'litellm'}
+                onClick={() => setCodeLang('litellm')}
+              >
+                LiteLLM YAML
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="fb-tab"
+                aria-selected={codeLang === 'cli'}
+                onClick={() => setCodeLang('cli')}
+              >
+                CLI patch
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="fb-btn fb-btn-sm"
+              onClick={handleCopyCode}
+            >
+              <Copy size={15} weight="bold" />
+              Copy code
+            </button>
+          </div>
+
+          <pre className="fb-pre" style={{ maxHeight: '320px' }}>
+            {generatedCode}
+          </pre>
+        </div>
+      )}
+
       {activeTab === 'upload' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
             <label className="fb-btn fb-btn-sm" style={{ cursor: 'pointer' }}>
               <UploadSimple size={16} weight="bold" />
-              Choose n8n or LangGraph file
+              Choose workflow (.json / .yaml)
               <input
                 type="file"
                 accept=".json,.yaml,.yml"
-                onChange={handleFileUpload}
+                onChange={handleWorkflowFileUpload}
+                className="sr-only"
+              />
+            </label>
+            <label className="fb-btn fb-btn-sm" style={{ cursor: 'pointer' }}>
+              <UploadSimple size={16} weight="bold" />
+              Optional dataset (.json / .jsonl)
+              <input
+                type="file"
+                accept=".json,.jsonl"
+                onChange={handleDatasetFileUpload}
                 className="sr-only"
               />
             </label>
@@ -272,20 +424,54 @@ export function ExportAndUploadPanel({
             )}
           </div>
 
-          <div>
-            <label
-              htmlFor="custom-workflow-textarea"
-              style={{ display: 'block', fontSize: '0.84rem', marginBottom: '6px', color: 'var(--text-secondary)' }}
-            >
-              Paste `workflow.n8n.json` or LangGraph JSON/YAML
-            </label>
-            <textarea
-              id="custom-workflow-textarea"
-              className="fb-textarea"
-              value={customJson}
-              onChange={(e) => setCustomJson(e.target.value)}
-              placeholder='{"name": "My Workflow", "nodes": [...], "connections": {...}}'
-            />
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gap: '12px',
+            }}
+          >
+            <div>
+              <label
+                htmlFor="custom-workflow-textarea"
+                style={{
+                  display: 'block',
+                  fontSize: '0.84rem',
+                  marginBottom: '6px',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                Paste `workflow.n8n.json` or LangGraph JSON/YAML
+              </label>
+              <textarea
+                id="custom-workflow-textarea"
+                className="fb-textarea"
+                value={customJson}
+                onChange={(e) => setCustomJson(e.target.value)}
+                placeholder='{"name": "My Workflow", "nodes": [...], "connections": {...}}'
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="custom-dataset-textarea"
+                style={{
+                  display: 'block',
+                  fontSize: '0.84rem',
+                  marginBottom: '6px',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                Optional `dataset.json` or JSONL cases (leave blank for structural DAG estimate)
+              </label>
+              <textarea
+                id="custom-dataset-textarea"
+                className="fb-textarea"
+                value={customDatasetText}
+                onChange={(e) => setCustomDatasetText(e.target.value)}
+                placeholder='{"cases": [...]} or one JSON case object per line'
+              />
+            </div>
           </div>
 
           {customError && (
@@ -308,7 +494,7 @@ export function ExportAndUploadPanel({
             <button
               type="button"
               className="fb-btn fb-btn-primary fb-btn-sm"
-              onClick={() => onLoadCustomWorkflow(customJson)}
+              onClick={() => onLoadCustomWorkflow(customJson, customDatasetText)}
               disabled={!customJson.trim()}
             >
               Parse DAG &amp; run Pareto optimizer
@@ -322,6 +508,29 @@ export function ExportAndUploadPanel({
           onSubmit={handleRunLiveProbe}
           style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
         >
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div className="fb-tabs" role="tablist" aria-label="Live probe mode">
+              <button
+                type="button"
+                role="tab"
+                className="fb-tab"
+                aria-selected={probeMode === 'single'}
+                onClick={() => setProbeMode('single')}
+              >
+                Single node
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="fb-tab"
+                aria-selected={probeMode === 'e2e'}
+                onClick={() => setProbeMode('e2e')}
+              >
+                End-to-end case ({selectedCase?.id ?? 'sample'})
+              </button>
+            </div>
+          </div>
+
           <div
             style={{
               display: 'grid',
@@ -329,47 +538,51 @@ export function ExportAndUploadPanel({
               gap: '12px',
             }}
           >
-            <div>
-              <label
-                htmlFor="probe-node-select"
-                style={{ display: 'block', fontSize: '0.82rem', marginBottom: '5px', color: 'var(--text-secondary)' }}
-              >
-                Target node
-              </label>
-              <select
-                id="probe-node-select"
-                className="fb-select"
-                value={selectedProbeNode?.id ?? ''}
-                onChange={(e) => setProbeNodeId(e.target.value)}
-              >
-                {graph.llmNodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {probeMode === 'single' && (
+              <>
+                <div>
+                  <label
+                    htmlFor="probe-node-select"
+                    style={{ display: 'block', fontSize: '0.82rem', marginBottom: '5px', color: 'var(--text-secondary)' }}
+                  >
+                    Target node
+                  </label>
+                  <select
+                    id="probe-node-select"
+                    className="fb-select"
+                    value={selectedProbeNode?.id ?? ''}
+                    onChange={(e) => setProbeNodeId(e.target.value)}
+                  >
+                    {graph.llmNodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div>
-              <label
-                htmlFor="probe-model-select"
-                style={{ display: 'block', fontSize: '0.82rem', marginBottom: '5px', color: 'var(--text-secondary)' }}
-              >
-                Model
-              </label>
-              <select
-                id="probe-model-select"
-                className="fb-select"
-                value={probeModelId}
-                onChange={(e) => setProbeModelId(e.target.value)}
-              >
-                {MODEL_CATALOG.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName} ({m.provider})
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div>
+                  <label
+                    htmlFor="probe-model-select"
+                    style={{ display: 'block', fontSize: '0.82rem', marginBottom: '5px', color: 'var(--text-secondary)' }}
+                  >
+                    Model
+                  </label>
+                  <select
+                    id="probe-model-select"
+                    className="fb-select"
+                    value={probeModelId}
+                    onChange={(e) => setProbeModelId(e.target.value)}
+                  >
+                    {MODEL_CATALOG.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName} ({m.provider})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
 
             <div>
               <label
@@ -389,21 +602,33 @@ export function ExportAndUploadPanel({
             </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="probe-user-input"
-              style={{ display: 'block', fontSize: '0.82rem', marginBottom: '5px', color: 'var(--text-secondary)' }}
-            >
-              Test payload
-            </label>
-            <textarea
-              id="probe-user-input"
-              className="fb-textarea"
-              style={{ minHeight: '86px' }}
-              value={probePrompt}
-              onChange={(e) => setProbePrompt(e.target.value)}
-            />
-          </div>
+          {probeMode === 'single' ? (
+            <div>
+              <label
+                htmlFor="probe-user-input"
+                style={{ display: 'block', fontSize: '0.82rem', marginBottom: '5px', color: 'var(--text-secondary)' }}
+              >
+                Test payload
+              </label>
+              <textarea
+                id="probe-user-input"
+                className="fb-textarea"
+                style={{ minHeight: '86px' }}
+                value={probePrompt}
+                onChange={(e) => setProbePrompt(e.target.value)}
+              />
+            </div>
+          ) : (
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              Executes all {graph.llmNodes.length} nodes in topological order using the active mixer models on case{' '}
+              <span className="mono">{selectedCase?.id ?? 'default'}</span>.
+              {selectedCase && (
+                <pre className="fb-pre" style={{ marginTop: '8px', maxHeight: '110px' }}>
+                  {JSON.stringify(selectedCase.input, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
 
           <div>
             <button
@@ -412,7 +637,11 @@ export function ExportAndUploadPanel({
               disabled={probeLoading}
             >
               <Play size={15} weight="fill" />
-              {probeLoading ? 'Running live call...' : 'Run live node probe'}
+              {probeLoading
+                ? 'Running live call...'
+                : probeMode === 'e2e'
+                  ? 'Run full DAG on selected case'
+                  : 'Run live node probe'}
             </button>
           </div>
 
