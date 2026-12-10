@@ -20,6 +20,8 @@
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
+  --font-sans: 'Outfit';
+  --font-mono: 'JetBrains Mono';
 }
 
 *,
