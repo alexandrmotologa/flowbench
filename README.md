@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.png?raw=true" alt="flowbench logo" width="130" style="border-radius: 24px;" />
+</p>
+
 <h1 align="center">flowbench</h1>
 
 <p align="center">
@@ -19,6 +23,22 @@
 Production AI workflows in `n8n` and LangGraph typically chain 4 to 8 sequential or branching LLM nodes. Teams often assign a frontier model such as GPT-4o or Claude 3.5 Sonnet to every node, paying frontier rates for simple intent routing, structured JSON extraction, and tone checks. Testing nodes individually hides compounding failures: a cheap model on an extractor node can pass its own unit test while degrading downstream reasoning.
 
 `flowbench` replaces exhaustive $O(P^K)$ grid searches with a two-stage sensitivity-guided search in $O(P \cdot K + B)$ sweeps. It isolates safe downgrade nodes from reasoning bottlenecks, executes the full DAG topologically to catch cross-node error cascades, computes the Cost vs. End-to-End Accuracy Pareto frontier with Wilson confidence intervals and McNemar p-values, and patches `workflow.n8n.json` or LangGraph configs without breaking credentials or wiring.
+
+## Demo
+
+<p align="center">
+  <img src="docs/images/flowbench_demo.gif?raw=true" alt="flowbench Pareto Studio Demo" width="900" />
+</p>
+
+## Screenshots
+
+| Studio Overview, DAG Mixer & Pareto Frontier | Stage-1 Sensitivity Matrix & Cascade Trace Diff |
+| :---: | :---: |
+| <img src="docs/images/flowbench_overview.png?raw=true" alt="flowbench Overview and Pareto Frontier" /> | <img src="docs/images/flowbench_sensitivity_traces.png?raw=true" alt="Sensitivity Matrix and Failure Trace Diff" /> |
+
+| SLA Curve & Token Outliers | TypeScript / Python / LiteLLM Code Export | Mobile Responsive View (375px) |
+| :---: | :---: | :---: |
+| <img src="docs/images/flowbench_sla_outliers.png?raw=true" alt="SLA Sensitivity Curve and Token Outliers" /> | <img src="docs/images/flowbench_code_export.png?raw=true" alt="TypeScript, Python LangGraph, and LiteLLM Export" /> | <img src="docs/images/flowbench_mobile.png?raw=true" alt="Mobile Responsive Layout" width="240" /> |
 
 ## Capabilities
 
